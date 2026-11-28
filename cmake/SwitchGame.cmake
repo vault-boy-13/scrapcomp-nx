@@ -22,6 +22,9 @@ endif()
 add_executable(scrapcomp_switch
     src/platform/switch/main.c
     src/platform/switch/diagnostics.c
+    src/platform/switch/nv2a_capture.c
+    src/platform/switch/nv2a_deko.c
+    src/runtime/nv2a_deko_shader.c
     src/runtime/io_ports.c
     src/runtime/cache.c
     src/runtime/cpu_identity.c
@@ -40,10 +43,10 @@ if(SCRAP_SWITCH_TRACE_XPP)
         COMPILE_DEFINITIONS SCRAP_SWITCH_TRACE_XPP)
 endif()
 target_include_directories(scrapcomp_switch PRIVATE
-    "${SCRAP_GENERATED_DIR}/switch-strict" "${SCRAP_SWITCH_C}")
+    "${SCRAP_GENERATED_DIR}/switch-strict" "${SCRAP_SWITCH_C}" "${XR}/src/nv2a_gl")
 set_property(SOURCE src/platform/switch/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${XR}/src/apu")
 target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map")
-target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau nx m)
+target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau deko3dd nx m)
 nx_generate_nacp(OUTPUT "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp"
     NAME "Scrapland (Xbox recomp)" AUTHOR "scrapcomp-nx contributors" VERSION "0.1.0")
 nx_create_nro(scrapcomp_switch NACP "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp")

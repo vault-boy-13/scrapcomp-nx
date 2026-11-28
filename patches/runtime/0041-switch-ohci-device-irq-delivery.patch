@@ -1,0 +1,190 @@
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -16,6 +16,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stddef.h>
++
++#if defined(__SWITCH__)
++#include <switch/kernel/mutex.h>
++#endif
+ 
+ /* The runtime maps guest memory at a fixed host offset. */
+ extern ptrdiff_t xbox_GetMemoryOffset(void);
+@@ -158,6 +162,10 @@
+      * thread watches it to tell a source nobody is servicing from one that
+      * is simply busy -- see the delivery loop. */
+     volatile unsigned ack_seq;
++#if defined(__SWITCH__)
++    Mutex bus_lock;
++    int irq_asserted;
++#endif
+ } OhciController;
+ 
+ static OhciController s_hc[2];
+@@ -912,6 +920,24 @@
+  * Returns what the routine returned: an ISR that does not claim the interrupt
+  * returns FALSE, and that is worth seeing rather than assuming.
+  */
++#if defined(__SWITCH__)
++extern void xbox_set_irq_line(uint32_t vector, int level);
++
++/* Drive the kernel timer thread's level-triggered line. Its dispatch lock
++ * serializes the ISR and DPC with guest code running at raised IRQL.
++ * Caller holds the controller mutex. */
++static void ohci_update_irq(OhciController *hc)
++{
++    uint32_t enable = hc->reg[HcInterruptEnable / 4];
++    uint32_t pending = hc->reg[HcInterruptStatus / 4] & enable & 0x7Fu;
++
++    int asserted = (enable & INTR_MIE) && pending;
++    if (asserted != hc->irq_asserted) {
++        hc->irq_asserted = asserted;
++        xbox_set_irq_line(OHCI_VECTOR, asserted);
++    }
++}
++#else
+ static int ohci_call_isr(OhciController *hc)
+ {
+     uint32_t kinterrupt = xbox_GetConnectedInterrupt(OHCI_VECTOR);
+@@ -1015,11 +1041,16 @@
+     }
+ }
+ 
++#endif
++
+ /* ---- bring-up ---------------------------------------------------------- */
+ 
+ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+ {
+     memset(hc, 0, sizeof *hc);
++#if defined(__SWITCH__)
++    mutexInit(&hc->bus_lock);
++#endif
+     hc->base  = base;
+     hc->index = index;
+ 
+@@ -1113,14 +1144,15 @@
+      * because the fault was in the runtime rather than in the title. */
+     unsigned waited = 0;
+     int plugged = 0;
++    unsigned hotplug_tick = 0;
++    (void)unused;
++#if !defined(__SWITCH__)
+     uint32_t last_status = 0;
+     unsigned repeats = 0;
+     unsigned held_off = 0;
+     int      held_off_warned = 0, held_off_forced = 0;
+     unsigned last_ack = 0;
+-    unsigned hotplug_tick = 0;
+-
+-    (void)unused;
++
+     xbox_guest_pin(1);             /* the ISR runs guest code: guest core, above it */
+     {
+         uint32_t tib = xbox_AllocThreadTib();
+@@ -1134,11 +1166,22 @@
+         xbox_SetThreadIdentity(tib, GetCurrentThreadId());
+     }
+ 
++#endif
++
+     for (;;) {
+         OhciController *hc = &s_hc[s_device_hc];
+-        uint32_t control, enable, status;
++        uint32_t control, enable;
++#if !defined(__SWITCH__)
++        uint32_t status;
++#endif
+ 
+         Sleep(OHCI_TICK_MS);
++#if defined(__SWITCH__)
++        /* XPP masks MIE before consuming and cancelling TDs. Order that
++         * register write with DMA retirement without holding the guest lock
++         * across the controller tick. */
++        mutexLock(&hc->bus_lock);
++#endif
+         control = hc->reg[HcControl / 4];
+         enable  = hc->reg[HcInterruptEnable / 4];
+ 
+@@ -1150,10 +1193,10 @@
+              * never arrives. Say so once, and keep waiting. */
+             if (++waited == 30000u / OHCI_TICK_MS)
+                 fprintf(stderr, "  [OHCI0] not started after 30 s; still waiting\n");
+-            continue;
++            goto tick_done;
+         }
+         if (!(enable & INTR_MIE))
+-            continue;
++            goto tick_done;
+ 
+         /* Plug the device in once, after the driver is running and listening.
+          * Presenting it earlier does not work: the driver clears the connect
+@@ -1279,9 +1322,10 @@
+          * so rather than spinning the ISR forever. */
+         ohci_flush_done(hc);    /* publish TDs held while WDH was set */
+     deliver:
++#if !defined(__SWITCH__)
+         status = hc->reg[HcInterruptStatus / 4] & enable & 0x7Fu;
+         if (!status)
+-            continue;
++            goto tick_done;
+ 
+         /* Bounded, because the mask is a model and not the hardware.
+          *
+@@ -1301,7 +1345,7 @@
+                         hc->index, xbox_IrqlRaisedCount(), status);
+                 fflush(stderr);
+             }
+-            continue;
++            goto tick_done;
+         }
+         if (held_off > OHCI_IRQ_HOLDOFF && !held_off_forced) {
+             held_off_forced = 1;
+@@ -1338,6 +1382,14 @@
+             repeats     = 0;
+         }
+         ohci_raise(hc, status);
++#endif
++
++    tick_done:
++#if defined(__SWITCH__)
++        ohci_update_irq(hc);
++        mutexUnlock(&hc->bus_lock);
++#endif
++        continue;
+     }
+     return 0;
+ }
+@@ -1445,12 +1497,30 @@
+ 
+ static uint32_t ohci_mmio_rd(void *dev, uint32_t off, unsigned size)
+ {
++#if defined(__SWITCH__)
++    OhciController *hc = (OhciController *)dev;
++    uint32_t value;
++    mutexLock(&hc->bus_lock);
++    value = (uint32_t)ohci_read(dev, off, (int)size);
++    mutexUnlock(&hc->bus_lock);
++    return value;
++#else
+     return (uint32_t)ohci_read(dev, off, (int)size);
++#endif
+ }
+ 
+ static void ohci_mmio_wr(void *dev, uint32_t off, uint32_t val, unsigned size)
+ {
++#if defined(__SWITCH__)
++    OhciController *hc = (OhciController *)dev;
++    mutexLock(&hc->bus_lock);
++#endif
+     ohci_write(dev, off, val, (int)size);
++#if defined(__SWITCH__)
++    if (hc->index == s_device_hc)
++        ohci_update_irq(hc);
++    mutexUnlock(&hc->bus_lock);
++#endif
+ }
+ 
+ static OhciController *hc_for(uint32_t va)

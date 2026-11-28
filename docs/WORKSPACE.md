@@ -76,7 +76,8 @@ Windows execution evidence сохраняется отдельно в локал
 ### Игровой NRO в Ryubing
 
 После подготовки runtime и генерации C из проверенного XBE соберите отдельную
-цель ARM64 и запустите её в изолированном профиле.
+цель ARM64 и запустите её в изолированном профиле. Для запуска подготовьте
+библиотеку DKSH по инструкции ниже.
 
 ```powershell
 rtk proxy .venv\Scripts\python.exe -B tools/workspace.py prepare
@@ -96,13 +97,41 @@ rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-ryubing.
 первых восьми секунд PCM, принятого звуковым выходом.
 
 ```text
-RECOMP_GL_DUMP=sdmc:/switch/scrapcomp-nx/diag/frame-,120
+RECOMP_DEKO_DUMP=120
 RECOMP_AUDIO_DUMP=sdmc:/switch/scrapcomp-nx/diag/audio.pcm,0,8
 RECOMP_AUDIO_METRICS=1
 ```
 
 После ограниченного по времени запуска в `runs/ryubing/<run-id>/` остаются
 логи эмулятора и гостя, манифесты входов и записанные файлы из `diag/`.
+
+#### Игровой бэкенд deko3d
+
+Игровой NRO по умолчанию использует deko3d. Локально соберите библиотеку
+DKSH из NVPC-кэшей вашего экземпляра игры. Для записи кэша или сравнения
+с эталоном задайте `RECOMP_GPU_BACKEND=opengl` в `diagnostics.env`. Путь
+записи кэша в этом режиме задаёт `RECOMP_PROG_CACHE`.
+
+```powershell
+rtk proxy .venv\Scripts\python.exe -B tools/build_deko_shaders.py <progcache.bin>
+rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-ryubing.ps1 -Probe scrapcomp_switch -ShowWindow -Seconds 315
+```
+
+Launcher берёт `build/switch-game/deko-shaders.bin` или файл, указанный
+через `-DekoShaders`, копирует его в `sdmc:/switch/scrapcomp-nx/deko-shaders.bin`
+и записывает SHA-256. Игра проверяет заголовок библиотеки при запуске. При
+отсутствии нужной программы она сохраняет её NVPC-запись в
+`diag/deko-missing.nvpc` и завершает запуск. Добавьте этот файл к входам
+`build_deko_shaders.py` перед повторной проверкой. Храните кэши и
+скомпилированную библиотеку в исключённых из Git каталогах.
+
+`RECOMP_DEKO_DUMP=60` сохраняет исходную поверхность каждого 60-го вывода
+NV2A в `diag/deko-<номер>-<ширина>x<высота>.argb` в порядке BGRA,
+верхняя строка первой. `RECOMP_DEKO_TRACE=1` журналирует загрузку текстур
+и изменение размера поверхностей. Для изоляции сбоя загрузки
+`RECOMP_DEKO_SYNC_IO=3500` ждёт завершения каждой DMA-загрузки после
+указанного кадра. `RECOMP_DEKO_DECODE_BC=1` передаёт BC-текстуры как BGRA
+после декодирования на CPU для сравнения с нативным BC.
 
 ### Каталоги
 
@@ -145,6 +174,18 @@ rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-ryubing.
 `RECOMP_PVIDEO_DUMP=sdmc:/switch/scrapcomp-nx/diag/pvideo-119.argb` в
 диагностической конфигурации игры. После проверки launcher сохраняет
 побайтовый результат и лог deko3d рядом с хешами сборки и входа.
+
+Для сравнения отдельного вызова NV2A включите
+`RECOMP_NV2A_CAPTURE_AT=<секунды>` в диагностике игрового NRO. Либо задайте
+`RECOMP_NV2A_CAPTURE_AT=trigger` и создайте файл `diag/nv2a.trigger` в
+каталоге игры на виртуальной SD после загрузки нужной сцены. Игровой NRO
+пишет локальные `nv2a-draw-*.bin`, `.vert` и `.frag`.
+`tools/prepare_deko_replay.py <nv2a-draw-NN.bin>` собирает DKSH и выводит
+путь к подготовленному каталогу. Передайте его как `-DrawInput` при запуске
+`-Probe deko_nv2a_draw`. Нативный target `host_nv2a_draw` принимает
+подготовленные BIN, VERT и FRAG и путь для записи BGRA. Скрипт
+`tools/compare_nv2a_replay.py` сравнивает покрытие и значения пикселей
+двух readback одного вызова.
 
 Первый запуск копирует только уже установленные system prerequisites из пользовательского профиля Ryujinx в локальный профиль проекта. Savedata, game profiles и исходная SD не копируются. Рабочие saves/logs/cache располагаются внутри проекта. Значения ключей не печатаются и не попадают в отчёты/пакеты. Исходный emulator executable и пользовательская конфигурация не меняются.
 

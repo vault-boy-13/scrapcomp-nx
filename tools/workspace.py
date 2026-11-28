@@ -241,7 +241,7 @@ def stage():
     destination = ROOT / 'switch_sd/switch/scrapland-workspace'
     destination.mkdir(parents=True, exist_ok=True)
     files = []
-    for stem in ['runtime_probe', 'deko_probe', 'gl_probe', 'deko_game_frame']:
+    for stem in ['runtime_probe', 'deko_probe', 'gl_probe', 'deko_game_frame', 'deko_nv2a_draw']:
         for extension in ['nro', 'elf', 'map']:
             source = build / (stem + '.' + extension)
             if not source.exists():

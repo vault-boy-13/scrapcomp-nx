@@ -54,12 +54,13 @@ def build():
     manifest = {
         'created_utc': datetime.now(timezone.utc).isoformat(),
         'xbe_sha256': ws.IMAGE['sha256'],
-        'settings': {'nv2a_backend': 'OpenGL', 'trace_xpp': trace_xpp},
+        'settings': {'nv2a_backends': ['deko3d', 'OpenGL'], 'default_nv2a_backend': 'deko3d',
+                     'trace_xpp': trace_xpp},
         'inputs': inputs,
         'outputs': outputs,
         'devkitpro': dkp.as_posix(),
         'toolchain': ws.capture([bash, '--noprofile', '--norc', '-c',
-                                 'rtk proxy pacman -Q devkitA64 libnx switch-cmake switch-sdl2 switch-mesa']),
+                                 'rtk proxy pacman -Q devkitA64 libnx switch-cmake switch-sdl2 switch-mesa deko3d']),
         'artifact_directory': archive.relative_to(ROOT).as_posix(),
     }
     for name, expected in outputs.items():

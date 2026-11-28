@@ -13,11 +13,13 @@
 #include "firmware_observer.h"
 #include "kernel.h"
 #include "nv2a_gl.h"
+#include "nv2a_deko.h"
 #include "nv2a_overlay.h"
 #include "ohci.h"
 #include "recomp_types.h"
 #include "scrap_image.h"
 #include "xbox_memory_layout.h"
+#include "../../runtime/nv2a_draw_capture.h"
 #include "../../runtime/pvideo.h"
 
 #define APP_DIR "sdmc:/switch/scrapcomp-nx"
@@ -25,6 +27,7 @@
 #define SAVE_DIR APP_DIR "/saves"
 #define XBE_PATH GAME_DIR "/Default.xbe"
 #define DIAGNOSTICS_FILE APP_DIR "/diagnostics.env"
+static int use_deko;
 
 extern MCPXAPUState *g_apu_state;
 extern void xbe_entry_point(void);
@@ -115,7 +118,8 @@ static int present_video(const uint32_t *pixels, uint32_t width, uint32_t height
             if (written != count || error) exit(83);
         }
     }
-    return nv2a_gl_present_overlay(pixels, width, height, output_width, output_height);
+    return use_deko ? scrap_deko_video(pixels, width, height, output_width, output_height)
+                    : nv2a_gl_present_overlay(pixels, width, height, output_width, output_height);
 }
 
 static void poll_video(void)
@@ -149,7 +153,11 @@ static int configure_diagnostics(void)
         "RECOMP_PAD_SCRIPT", "RECOMP_USB_TRACE", "RECOMP_GL_DUMP", "RECOMP_GL_TRACE",
         "RECOMP_PVIDEO_DUMP",
         "RECOMP_AUDIO_DUMP", "RECOMP_AUDIO_METRICS", "RECOMP_WATCHDOG_SECS", "RECOMP_WATCHDOG_KEEP",
-        "RECOMP_NX_SHM",
+        "RECOMP_NX_SHM", "RECOMP_NV2A_CAPTURE_AT",
+        "RECOMP_GPU_BACKEND", "RECOMP_PROG_CACHE",
+        "RECOMP_DEKO_DUMP", "RECOMP_DEKO_TRACE", "RECOMP_DEKO_SYNC_IO",
+        "RECOMP_DEKO_DECODE_BC",
+        "RECOMP_DEKO_PROFILE", "RECOMP_DEKO_REUSE_STATE",
     };
     FILE *file = fopen(DIAGNOSTICS_FILE, "r");
     if (!file) {
@@ -196,6 +204,15 @@ static int game_main(void)
 {
     fprintf(stderr, "[BOOT] scrapcomp-nx Switch; expected XBE %s\n", SCRAP_IMAGE_SHA256);
     if (!configure_diagnostics()) return 3;
+    const char *backend = getenv("RECOMP_GPU_BACKEND");
+    if (!backend) backend = "deko3d";
+    use_deko = strcmp(backend, "deko3d") == 0;
+    if (!use_deko && strcmp(backend, "opengl") != 0) {
+        fprintf(stderr, "[BOOT] unknown GPU backend: %s\n", backend);
+        return 3;
+    }
+    fprintf(stderr, "[BOOT] GPU backend: %s\n", backend);
+    if (use_deko) scrap_deko_check_library();
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
         setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1)) {
         perror("[BOOT] setenv");
@@ -216,7 +233,12 @@ static int game_main(void)
         exit(83);
     }
     SDL_SetMainReady();
-    nv2a_gl_install();
+    if (!scrap_nv2a_draw_capture_install()) {
+        fprintf(stderr, "[BOOT] invalid NV2A capture settings\n");
+        exit(83);
+    }
+    if (use_deko) scrap_deko_install();
+    else nv2a_gl_install();
     xbox_OhciInit();
     if (getenv("RECOMP_AUDIO_METRICS"))
         xa2_set_observer(observe_audio);
@@ -246,6 +268,7 @@ static int game_main(void)
     xbox_gil_leave();
     fprintf(stderr, "[BOOT] XBE entry returned\n");
     xbox_kernel_shutdown();
+    if (use_deko) scrap_deko_finish();
     mcpx_apu_shutdown(g_apu_state);
     g_apu_state = NULL;
     xbox_MemoryLayoutShutdown();

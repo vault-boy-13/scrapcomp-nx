@@ -62,6 +62,18 @@ static DkQueue queue;
 static DkCmdBuf commands;
 static DkSwapchain swapchain;
 static DkMemBlock arena, command_memory, code;
+static uint8_t *arena_cpu;
+static DkGpuAddr arena_gpu;
+static DkVtxAttribState vertex_attributes[NV2A_RAW_ATTRS];
+enum { VERTEX_STRIDE = NV2A_RAW_ATTRS * 16, VP_CONSTANTS = 192 };
+enum { VP_CONSTANT_BYTES = VP_CONSTANTS * 4 * sizeof(float) };
+static struct {
+    uint8_t data[VP_CONSTANT_BYTES];
+    uint32_t size;
+    DkGpuAddr address;
+    bool valid;
+} vertex_constants;
+static const DkVtxBufferState vertex_buffer = {VERTEX_STRIDE, 0};
 static DkFence pending[IN_FLIGHT];
 static bool in_flight[IN_FLIGHT];
 static unsigned slice;
@@ -73,7 +85,9 @@ static CachedTexture textures[MAX_TEXTURES];
 static uint32_t texture_bytes;
 static Image *last_color;
 static uint32_t last_aa_x = 1, last_aa_y = 1;
-static uint32_t last_regs[0x2000 / 4];
+static struct {
+    uint32_t format, horizontal, vertical;
+} last_clear;
 static Program programs[MAX_PROGRAMS];
 static unsigned program_count, drawn, flips, seen_video;
 static unsigned submissions, texture_uploads;
@@ -82,7 +96,7 @@ static unsigned dump_interval;
 static bool trace_transfers;
 static unsigned sync_io_after;
 static bool decode_bc;
-static bool profile_render, reuse_state;
+static bool profile_render, reuse_state, compact_vertices;
 static Program *bound_program;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
@@ -166,6 +180,9 @@ static void wait_slice(unsigned i)
 static void submit(void)
 {
     if (!recorded) return;
+    if (compact_vertices && cursor &&
+        dkMemBlockFlushCpuCache(arena, slice * ARENA_BYTES, cursor) != DkResult_Success)
+        fail("upload cache flush failed", cursor);
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(commands));
     dkQueueSignalFence(queue, &pending[slice], false);
     dkQueueFlush(queue);
@@ -179,6 +196,7 @@ static void submit(void)
     bound_program = NULL;
     bound_color = bound_depth = 0;
     bound_layout = false;
+    vertex_constants.valid = false;
 }
 
 static void drain(void)
@@ -199,20 +217,43 @@ static DkGpuAddr upload(uint32_t bytes, uint32_t alignment, void **out)
     cursor = align_up(cursor, alignment);
     if (bytes > ARENA_BYTES - cursor) fail("upload arena overflow", bytes);
     uint32_t offset = slice * ARENA_BYTES + cursor;
-    *out = (uint8_t *)dkMemBlockGetCpuAddr(arena) + offset;
-    DkGpuAddr address = dkMemBlockGetGpuAddr(arena) + offset;
+    *out = arena_cpu + offset;
     cursor += bytes;
+    return arena_gpu + offset;
+}
+
+static DkGpuAddr upload_uniform(const void *data, uint32_t data_size, uint32_t padded)
+{
+    void *dst;
+    DkGpuAddr address = upload(padded, DK_UNIFORM_BUF_ALIGNMENT, &dst);
+    if (data_size) memcpy(dst, data, data_size);
+    if (data_size < padded) memset((uint8_t *)dst + data_size, 0, padded - data_size);
     return address;
 }
 
 static void uniform(DkStage stage, uint32_t binding, const void *data, uint32_t size)
 {
-    void *dst;
     uint32_t padded = align_up(size, DK_UNIFORM_BUF_ALIGNMENT);
-    DkGpuAddr address = upload(padded, DK_UNIFORM_BUF_ALIGNMENT, &dst);
-    memset(dst, 0, padded);
-    memcpy(dst, data, size);
+    DkGpuAddr address = upload_uniform(data, size, padded);
     dkCmdBufBindUniformBuffer(commands, stage, binding, address, padded);
+}
+
+static void bind_vertex_constants(const Nv2aRawBatch *batch)
+{
+    if (batch->vp_const_count > VP_CONSTANTS)
+        fail("invalid vertex constant count", batch->vp_const_count);
+    uint32_t size = batch->vp_const_count * 4 * sizeof(float);
+    uint32_t padded = align_up(VP_CONSTANT_BYTES, DK_UNIFORM_BUF_ALIGNMENT);
+    const void *data = batch->vp_consts;
+    /* A command list may share earlier immutable uploads in the same arena slice. */
+    if (!vertex_constants.valid || vertex_constants.size != size ||
+        (size && memcmp(vertex_constants.data, data, size))) {
+        vertex_constants.address = upload_uniform(data, size, padded);
+        if (size) memcpy(vertex_constants.data, data, size);
+        vertex_constants.size = size;
+        vertex_constants.valid = true;
+    }
+    dkCmdBufBindUniformBuffer(commands, DkStage_Vertex, 6, vertex_constants.address, padded);
 }
 
 static Image *find(Target *list, uint32_t va)
@@ -340,7 +381,17 @@ static void ready(void)
     maker.cbDebug = gpu_error;
     device = dkDeviceCreate(&maker);
     if (!device) fail("device creation failed", 0);
-    arena = memory(IN_FLIGHT * ARENA_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
+    const char *compact = getenv("RECOMP_DEKO_COMPACT_VERTICES");
+    compact_vertices = !compact || strcmp(compact, "0") != 0;
+    uint32_t cpu_access = compact_vertices ? DkMemBlockFlags_CpuCached : DkMemBlockFlags_CpuUncached;
+    arena = memory(IN_FLIGHT * ARENA_BYTES, cpu_access | DkMemBlockFlags_GpuUncached);
+    arena_cpu = dkMemBlockGetCpuAddr(arena);
+    arena_gpu = dkMemBlockGetGpuAddr(arena);
+    for (unsigned i = 0; i < NV2A_RAW_ATTRS; ++i) {
+        vertex_attributes[i].offset = i * 16;
+        vertex_attributes[i].size = DkVtxAttribSize_4x32;
+        vertex_attributes[i].type = DkVtxAttribType_Float;
+    }
     code = memory(CODE_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     command_memory = memory(IN_FLIGHT * COMMAND_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     DkQueueMaker qm;
@@ -581,9 +632,9 @@ static void flip(void)
     }
 }
 
-static uint32_t zmax_of(const uint32_t *r)
+static uint32_t zmax_of(uint32_t format)
 {
-    return ((r[0x208 / 4] >> 4) & 15) == 1 ? 65535u : 16777215u;
+    return ((format >> 4) & 15) == 1 ? 65535u : 16777215u;
 }
 
 static Image *render_target(const Nv2aSurface *surface, uint32_t zeta, uint32_t zmax,
@@ -614,13 +665,13 @@ static void clear(const Nv2aSurface *surface, const Nv2aRenderState *rs,
                   uint32_t flags, uint32_t color_value, uint32_t zstencil)
 {
     ready();
-    uint32_t max_z = last_regs[0x208 / 4] ? zmax_of(last_regs) : 0;
+    uint32_t max_z = last_clear.format ? zmax_of(last_clear.format) : 0;
     Image *depth;
     Image *color = render_target(surface, rs ? rs->zeta_va : 0, max_z, &depth);
     reserve(0);
     bind_target(color, depth);
     DkScissor scissor = full(color);
-    uint32_t hz = last_regs[0x1d98 / 4], vt = last_regs[0x1d9c / 4];
+    uint32_t hz = last_clear.horizontal, vt = last_clear.vertical;
     if (hz || vt) {
         uint32_t left = (hz & 65535) * last_aa_x, top = (vt & 65535) * last_aa_y;
         uint32_t right = ((hz >> 16) + 1) * last_aa_x, bottom = ((vt >> 16) + 1) * last_aa_y;
@@ -958,20 +1009,59 @@ static void upload_texture(const TextureStage *t)
     uploaded_bytes += t->bytes;
 }
 
+static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t bytes)
+{
+    DkVtxAttribState attributes[NV2A_RAW_ATTRS];
+    unsigned varying[NV2A_RAW_ATTRS];
+    unsigned count = 0;
+    for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
+        attributes[a] = vertex_attributes[a];
+        if (b->attr_present & (1u << a)) {
+            attributes[a].offset = count * 16;
+            varying[count++] = a;
+        } else {
+            attributes[a].bufferId = 1;
+        }
+    }
+    /* A stride of zero supplies the same NV2A current attribute for every vertex. */
+    DkVtxBufferState buffers[2] = {{count * 16, 0}, {0, 0}};
+    if (bytes) {
+        void *dst;
+        DkGpuAddr packed = upload(bytes, 256, &dst);
+        uint8_t *out = dst;
+        for (uint32_t v = 0; v < b->vertex_count; ++v) {
+            const float *source = b->attrs + (size_t)v * NV2A_RAW_ATTRS * 4;
+            for (unsigned i = 0; i < count; ++i, out += 16)
+                memcpy(out, source + varying[i] * 4, 16);
+        }
+        dkCmdBufBindVtxBuffer(commands, 0, packed, bytes);
+    }
+    void *constants;
+    DkGpuAddr fixed = upload(sizeof b->attr_const, 256, &constants);
+    memcpy(constants, b->attr_const, sizeof b->attr_const);
+    dkCmdBufBindVtxBuffer(commands, 1, fixed, sizeof b->attr_const);
+    dkCmdBufBindVtxAttribState(commands, attributes, NV2A_RAW_ATTRS);
+    dkCmdBufBindVtxBufferState(commands, buffers, 2);
+    bound_layout = false;
+}
+
 static void draw(const Nv2aRawBatch *b)
 {
     if (!b->vertex_count || !b->index_count) return;
     uint64_t start = profile_render ? armGetSystemTick() : 0;
     ready();
     const uint32_t *r = b->regs;
-    memcpy(last_regs, r, sizeof last_regs);
+    last_clear.format = r[0x208 / 4];
+    last_clear.horizontal = r[0x1d98 / 4];
+    last_clear.vertical = r[0x1d9c / 4];
     Nv2aPshKey key;
     scrap_nv2a_pixel_key(r, &key);
     Program *program = shader_for(b, &key);
     Image *depth;
-    Image *color = render_target(&b->surface, b->zeta_va, zmax_of(r), &depth);
-    enum { STRIDE = NV2A_RAW_ATTRS * 16 };
-    uint64_t vertices = (uint64_t)b->vertex_count * STRIDE, indices = (uint64_t)b->index_count * 4;
+    Image *color = render_target(&b->surface, b->zeta_va, zmax_of(r[0x208 / 4]), &depth);
+    bool compact = compact_vertices && b->attr_present != UINT16_MAX;
+    unsigned stride = compact ? __builtin_popcount(b->attr_present) * 16 : VERTEX_STRIDE;
+    uint64_t vertices = (uint64_t)b->vertex_count * stride, indices = (uint64_t)b->index_count * 4;
     TextureStage stages[4];
     for (unsigned i = 0; i < 4; ++i) {
         stages[i] = prepare_texture(b, i, (key.shader_program >> (5 * i)) & 31, color);
@@ -1004,7 +1094,7 @@ static void draw(const Nv2aRawBatch *b)
     for (unsigned i = 0; i < 4; ++i)
         fragment.fog[i] = ((r[0x2a8 / 4] >> (i * 8)) & 255) / 255.0f;
     VertexUniforms vertex = {
-        .surf = {2.0f / color->width, 2.0f / color->height, 1.0f / zmax_of(r), 0},
+        .surf = {2.0f / color->width, 2.0f / color->height, 1.0f / zmax_of(r[0x208 / 4]), 0},
         .aa = {last_aa_x, last_aa_y}, .transform = b->xform == 1,
     };
     memcpy(vertex.matrix, b->composite, sizeof vertex.matrix);
@@ -1012,33 +1102,27 @@ static void draw(const Nv2aRawBatch *b)
     uniform(DkStage_Vertex, 0, &vertex, sizeof vertex);
     uniform(DkStage_Fragment, 1, &fragment, sizeof fragment);
     if (b->xform == 2) {
-        float constants[192][4] = {{0}};
-        if (b->vp_const_count > 192) fail("invalid vertex constant count", b->vp_const_count);
-        memcpy(constants, b->vp_consts, b->vp_const_count * sizeof constants[0]);
-        uniform(DkStage_Vertex, 6, constants, sizeof constants);
+        bind_vertex_constants(b);
     } else {
         float lighting[NV2A_FFP_ROWS][4];
         nv2a_gl_ffp_uniforms(r, b->xform == 1 && r[0x314 / 4] && (b->attr_present & 4), lighting);
         uniform(DkStage_Vertex, 7, lighting, sizeof lighting);
     }
     void *dst;
-    DkGpuAddr vertex_address = upload((uint32_t)vertices, 256, &dst);
-    memcpy(dst, b->attrs, (size_t)vertices);
+    if (compact) {
+        bind_compact_vertices(b, (uint32_t)vertices);
+    } else {
+        DkGpuAddr address = upload((uint32_t)vertices, 256, &dst);
+        memcpy(dst, b->attrs, (size_t)vertices);
+        if (!reuse_state || !bound_layout) {
+            dkCmdBufBindVtxAttribState(commands, vertex_attributes, NV2A_RAW_ATTRS);
+            dkCmdBufBindVtxBufferState(commands, &vertex_buffer, 1);
+            bound_layout = true;
+        }
+        dkCmdBufBindVtxBuffer(commands, 0, address, (uint32_t)vertices);
+    }
     DkGpuAddr index_address = upload((uint32_t)indices, 16, &dst);
     memcpy(dst, b->indices, (size_t)indices);
-    if (!reuse_state || !bound_layout) {
-        DkVtxAttribState attributes[NV2A_RAW_ATTRS] = {0};
-        for (unsigned i = 0; i < NV2A_RAW_ATTRS; ++i) {
-            attributes[i].offset = i * 16;
-            attributes[i].size = DkVtxAttribSize_4x32;
-            attributes[i].type = DkVtxAttribType_Float;
-        }
-        const DkVtxBufferState buffer = {STRIDE, 0};
-        dkCmdBufBindVtxAttribState(commands, attributes, NV2A_RAW_ATTRS);
-        dkCmdBufBindVtxBufferState(commands, &buffer, 1);
-        bound_layout = true;
-    }
-    dkCmdBufBindVtxBuffer(commands, 0, vertex_address, (uint32_t)vertices);
     dkCmdBufBindIdxBuffer(commands, DkIdxFormat_Uint32, index_address);
     bind_target(color, depth);
     draw_state(b, color, depth);

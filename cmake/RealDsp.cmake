@@ -19,6 +19,11 @@ if(MSVC)
 else()
     target_compile_options(xbox_apu PRIVATE -UNDEBUG -O2)
 endif()
+if(NINTENDO_SWITCH AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    # Optimize the interpreter and its per-instruction caller together.
+    set_property(SOURCE "${DSP_DEPS}/interp/dsp_cpu.c" "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"
+        TARGET_DIRECTORY xbox_apu APPEND PROPERTY COMPILE_OPTIONS -O3 -flto)
+endif()
 if(NOT NINTENDO_SWITCH)
     add_executable(host_dsp_probe "${CMAKE_CURRENT_SOURCE_DIR}/probes/host_dsp.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"

@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "78a7d0ee25693a41d141accb6703568d5f70a022069e0994f4ca16c4faf7b40f",
+      "tree_sha256": "75d73259431e87d8e457bfed9ce5202722c57e0854d8b463b9071040e3b62220",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -76,7 +76,9 @@
     "patches/runtime/0037-switch-synchronous-ac97-reset.patch": "a6d6430556fe824dafa77607317fc2082346c45515faeed2d1cb3db26631f3cb",
     "patches/runtime/0039-switch-ohci-combined-done-writeback.patch": "f4d3b0b70213e09182bd2318cafc7c36e6c72ed178b5dad721ae3ed400c7e834",
     "patches/runtime/0040-switch-direct-audout.patch": "417d145c5d5ac83d33f52c1aa0bab25a8bc147bf73e3af0699170d15c7d89bec",
-    "patches/runtime/0041-switch-ohci-device-irq-delivery.patch": "10f368adc0b2dbdc290bf48a5a9f7a63a56d4c27726caf2759a1fc145a515a41"
+    "patches/runtime/0041-switch-ohci-device-irq-delivery.patch": "10f368adc0b2dbdc290bf48a5a9f7a63a56d4c27726caf2759a1fc145a515a41",
+    "patches/runtime/0042-switch-single-player-pad-merge.patch": "e646b8fa13df21ceb76716b432626b35906217581b57eae6e4d65966bf6690de",
+    "patches/runtime/0043-switch-nv2a-trace-opt-out.patch": "df431b2928abb70c1fff5892d96142fe98855f84aa222686bb88537b97d5ffcf"
   },
   "devkit_packages": "devkitA64 r30-1\nlibnx 4.12.0-1\ndeko3d 0.5.0-1\nuam 1.1.0-2\nswitch-mesa 20.1.0-5\nswitch-sdl2 2.28.5-4\nswitch-cmake 1.5.2-1",
   "tool_binaries": {

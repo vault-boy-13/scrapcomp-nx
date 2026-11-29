@@ -1,0 +1,21 @@
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -2766,9 +2766,17 @@
+         );
+         /* The pushbuffer survey rides on the same poll, so either
+          * variable arms it. */
++#if defined(__SWITCH__)
++        /* Let console runs opt out of frequent SD writes while the
++         * pushbuffer executor remains enabled. An explicit scan still logs. */
++        const char *trace = getenv("RECOMP_NV2A_TRACE");
++        s_nv2a_trace = (trace ? strcmp(trace, "0") != 0 : getenv("RECOMP_PB_EXEC") != NULL)
++                    || getenv("RECOMP_PB_SCAN") != NULL;
++#else
+         s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
+                     || getenv("RECOMP_PB_SCAN") != NULL
+                     || getenv("RECOMP_PB_EXEC") != NULL;
++#endif
+         if (g_nv2a_memory) {
+             fprintf(stderr, "  NV2A register aperture: %u MB at Xbox VA "
+                     "0x%08X (zeroed, no register semantics)\n",

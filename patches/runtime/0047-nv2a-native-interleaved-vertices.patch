@@ -1,0 +1,146 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -90,6 +90,12 @@
+  * regs[m / 4] is the last value the title wrote to 3D-class method m, the
+  * same register file the hardware draws from. */
+ #define NV2A_RAW_ATTRS 16
++#define NV2A_RAW_NATIVE_STREAMS 8
++typedef struct {
++    const uint8_t *data;
++    uint32_t stride, bytes;
++    uint16_t attributes;
++} Nv2aNativeVertexStream;
+ typedef struct {
+     uint32_t        prim;           /* SET_BEGIN_END op: 1 points .. 10 polygon */
+     uint32_t        vertex_count;   /* gathered vertices */
+@@ -153,6 +159,13 @@
+     /* NV2A_BACKEND_RAW_PACKED: attrs has one float4 per set attr_present
+      * bit per vertex, in ascending attribute order. Others use attr_const. */
+     uint8_t         attr_packed;
++    /* NV2A_BACKEND_RAW_NATIVE: direct[] describes the bits in attr_native.
++     * The remaining present attributes are packed in attrs[]. Stream data
++     * is borrowed only during draw_raw and must be snapshotted before return. */
++    uint16_t        attr_native;
++    uint8_t         native_stream_count;
++    uint32_t        native_vertex_bytes;
++    Nv2aNativeVertexStream native_streams[NV2A_RAW_NATIVE_STREAMS];
+ } Nv2aRawBatch;
+ 
+ /* Resolve a DMA offset the title programmed (texture, surface) to a guest VA. */
+@@ -177,6 +190,8 @@
+ #define NV2A_BACKEND_RAW_DIRECT 0x1u
+ /* Accept the packed float4 layout when no raw batch hook is installed. */
+ #define NV2A_BACKEND_RAW_PACKED 0x2u
++/* Accept native float, byte and short attributes as part of a packed batch. */
++#define NV2A_BACKEND_RAW_NATIVE 0x4u
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3254,6 +3254,87 @@
+     return mask;
+ }
+ 
++/* Group the native attributes that share a row. Some meshes have more than
++ * one stream, and CMP or an unavailable inline value must still be expanded. */
++static void raw_native_vertices(Nv2aRawBatch *rb, uint16_t present,
++                                uint32_t lo, uint32_t count)
++{
++    struct {
++        size_t first, end;
++        uint32_t stride;
++        uint16_t attributes;
++        unsigned count;
++    } groups[NV2A_RAW_NATIVE_STREAMS] = {0};
++    unsigned used = 0;
++    const uint8_t *base = s_gpu.inline_active ? (const uint8_t *)s_gpu.inline_buf
++                                             : (const uint8_t *)xbox_GetMemoryOffset();
++
++    for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
++        if (!(present & (1u << a)))
++            continue;
++        const VertexAttr *attr = &s_gpu.attr[a];
++        const unsigned n = attr->size;
++        if (n > 4 || (!s_gpu.inline_active && !attr->offset) ||
++            ((attr->offset | attr->stride) & 3))
++            continue;
++        unsigned elem;
++        switch (attr->type) {
++        case 0:
++            if (n != 4) continue;
++            elem = 4;
++            break;
++        case 1:
++        case 5: elem = 2 * n; break;
++        case 2: elem = 4 * n; break;
++        case 4: elem = n; break;
++        default: continue;
++        }
++        if (elem > attr->stride)
++            continue;
++        size_t first = (size_t)attr->offset + (size_t)lo * attr->stride;
++        size_t last = first + elem;
++        if (s_gpu.inline_active && last + (size_t)(count - 1) * attr->stride >
++                                   (size_t)s_gpu.inline_count * 4)
++            continue;
++        unsigned g;
++        for (g = 0; g < used; ++g) {
++            size_t min = first < groups[g].first ? first : groups[g].first;
++            size_t max = last > groups[g].end ? last : groups[g].end;
++            if (groups[g].stride == attr->stride && max - min <= attr->stride) {
++                groups[g].first = min;
++                groups[g].end = max;
++                break;
++            }
++        }
++        if (g == used) {
++            if (used == NV2A_RAW_NATIVE_STREAMS)
++                continue;
++            groups[g].first = first;
++            groups[g].end = last;
++            groups[g].stride = attr->stride;
++            ++used;
++        }
++        groups[g].attributes |= (uint16_t)(1u << a);
++        ++groups[g].count;
++        rb->direct[a].ptr = base + first;
++        rb->direct[a].type = attr->type;
++        rb->direct[a].size = n;
++        rb->direct[a].stride = attr->stride;
++    }
++    for (unsigned g = 0; g < used; ++g) {
++        size_t bytes = (size_t)(count - 1) * groups[g].stride + groups[g].end - groups[g].first;
++        if (bytes > (size_t)count * groups[g].count * 16)
++            continue;
++        Nv2aNativeVertexStream *stream = &rb->native_streams[rb->native_stream_count++];
++        stream->data = base + groups[g].first;
++        stream->stride = groups[g].stride;
++        stream->bytes = (uint32_t)bytes;
++        stream->attributes = groups[g].attributes;
++        rb->native_vertex_bytes += stream->bytes;
++        rb->attr_native |= stream->attributes;
++    }
++}
++
+ static void attr_const_init(void);
+ 
+ void (*nv2a_raw_batch_hook)(Nv2aRawBatch *rb, float *attrs);
+@@ -3369,10 +3450,11 @@
+     rb.attr_packed = present != UINT16_MAX && !nv2a_raw_batch_hook
+                   && (s_backend->flags & NV2A_BACKEND_RAW_PACKED);
+     if (rb.attr_packed) {
+-        gather_packed_float(lo, nv, present);
+-    } else {
+-        if (raw_direct_on())
+-            direct = raw_direct_attrs(&rb, present, lo, nv);
++        if (s_backend->flags & NV2A_BACKEND_RAW_NATIVE)
++            raw_native_vertices(&rb, present, lo, nv);
++        gather_packed_float(lo, nv, present & (uint16_t)~rb.attr_native);
++    } else if (raw_direct_on()) {
++        direct = raw_direct_attrs(&rb, present, lo, nv);
+     }
+     if (direct) {
+         /* Convert only what the back end cannot take as stored (CMP

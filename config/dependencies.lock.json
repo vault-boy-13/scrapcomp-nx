@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "75d73259431e87d8e457bfed9ce5202722c57e0854d8b463b9071040e3b62220",
+      "tree_sha256": "6c4bb445f810e7374dbae43c2c9968b0ece1ba6f271de0d1b4392e5c0e85648f",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -81,7 +81,9 @@
     "patches/runtime/0043-switch-nv2a-trace-opt-out.patch": "df431b2928abb70c1fff5892d96142fe98855f84aa222686bb88537b97d5ffcf",
     "patches/runtime/0044-nv2a-packed-raw-attributes.patch": "0eab816d1c68860cf080523319626e79904c866b7297079410c311541bdc5cd6",
     "patches/runtime/0045-nv2a-fast-packed-float-gather.patch": "93e8b30f9f1a1e1b921a69b8ce759ec649fad3261d697931412c0f1af9d57375",
-    "patches/runtime/0046-nv2a-packed-attribute-streams.patch": "b4f288c8faa4513b0f31c33ea51e8c8d4759c0845d85a7c4c1bdead23f64c486"
+    "patches/runtime/0046-nv2a-packed-attribute-streams.patch": "b4f288c8faa4513b0f31c33ea51e8c8d4759c0845d85a7c4c1bdead23f64c486",
+    "patches/runtime/0047-nv2a-native-interleaved-vertices.patch": "f32cddd8c05220dc71e17d0707a81756b267fcb1a9681e5099fb99eb247adcae",
+    "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba"
   },
   "devkit_packages": "devkitA64 r30-1\nlibnx 4.12.0-1\ndeko3d 0.5.0-1\nuam 1.1.0-2\nswitch-mesa 20.1.0-5\nswitch-sdl2 2.28.5-4\nswitch-cmake 1.5.2-1",
   "tool_binaries": {

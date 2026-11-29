@@ -1,0 +1,78 @@
+diff --git a/dsp/interp/dsp_cpu.c b/dsp/interp/dsp_cpu.c
+--- a/dsp/interp/dsp_cpu.c
++++ b/dsp/interp/dsp_cpu.c
+@@ -1250,64 +1250,16 @@
+ 
+ static void dsp_mul56(uint32_t source1, uint32_t source2, uint32_t *dest, uint8_t signe)
+ {
+-    uint32_t part[4], zerodest[3], value;
+-
+-    /* Multiply: D = S1*S2 */
+-    if (source1 & (1<<23)) {
+-        signe ^= 1;
+-        source1 = (1<<24) - source1;
+-    }
+-    if (source2 & (1<<23)) {
+-        signe ^= 1;
+-        source2 = (1<<24) - source2;
+-    }
+-
+-    /* bits 0-11 * bits 0-11 */
+-    part[0]=(source1 & BITMASK(12))*(source2 & BITMASK(12));
+-    /* bits 12-23 * bits 0-11 */
+-    part[1]=((source1>>12) & BITMASK(12))*(source2 & BITMASK(12));
+-    /* bits 0-11 * bits 12-23 */
+-    part[2]=(source1 & BITMASK(12))*((source2>>12)  & BITMASK(12));
+-    /* bits 12-23 * bits 12-23 */
+-    part[3]=((source1>>12) & BITMASK(12))*((source2>>12) & BITMASK(12));
+-
+-    /* Calc dest 2 */
+-    dest[2] = part[0];
+-    dest[2] += (part[1] & BITMASK(12)) << 12;
+-    dest[2] += (part[2] & BITMASK(12)) << 12;
+-
+-    /* Calc dest 1 */
+-    dest[1] = (part[1]>>12) & BITMASK(12);
+-    dest[1] += (part[2]>>12) & BITMASK(12);
+-    dest[1] += part[3];
+-
+-    /* Calc dest 0 */
+-    dest[0] = 0;
+-
+-    /* Add carries */
+-    value = (dest[2]>>24) & BITMASK(8);
+-    if (value) {
+-        dest[1] += value;
+-        dest[2] &= BITMASK(24);
+-    }
+-    value = (dest[1]>>24) & BITMASK(8);
+-    if (value) {
+-        dest[0] += value;
+-        dest[1] &= BITMASK(24);
+-    }
+-
+-    /* Get rid of extra sign bit */
+-    dsp_asl56(dest, 1);
+-
+-    if (signe) {
+-        zerodest[0] = zerodest[1] = zerodest[2] = 0;
+-
+-        dsp_sub56(dest, zerodest);
+-
+-        dest[0] = zerodest[0];
+-        dest[1] = zerodest[1];
+-        dest[2] = zerodest[2];
+-    }
++    /* Two signed Q23 inputs produce a Q47 product. Keep the accumulator
++     * split into the same 8:24:24 limbs as the interpreter registers. */
++    const int32_t sign = 1 << 23;
++    int32_t a = (int32_t)((source1 & 0x00ffffffu) ^ sign) - sign;
++    int32_t b = (int32_t)((source2 & 0x00ffffffu) ^ sign) - sign;
++    int64_t product = (int64_t)a * b * 2;
++    uint64_t bits = (uint64_t)(signe ? -product : product);
++    dest[0] = (uint32_t)(bits >> 48) & 0xffu;
++    dest[1] = (uint32_t)(bits >> 24) & 0x00ffffffu;
++    dest[2] = (uint32_t)bits & 0x00ffffffu;
+ }
+ 
+ static void dsp_rnd56(dsp_core_t* dsp, uint32_t *dest)

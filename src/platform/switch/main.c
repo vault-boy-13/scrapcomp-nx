@@ -214,7 +214,8 @@ static int game_main(void)
     fprintf(stderr, "[BOOT] GPU backend: %s\n", backend);
     if (use_deko) scrap_deko_check_library();
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
-        setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1)) {
+        setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1) ||
+        setenv("RECOMP_NV2A_TRACE", "0", 0)) {
         perror("[BOOT] setenv");
         return 3;
     }

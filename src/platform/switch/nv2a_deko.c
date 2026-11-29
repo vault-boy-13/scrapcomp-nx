@@ -102,7 +102,7 @@ static Program *bound_program;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
 static uint64_t draw_ticks, acquire_ticks, recording_ticks;
-static unsigned program_binds, target_binds;
+static unsigned program_binds, target_binds, native_vertex_draws;
 static uint64_t last_presentation;
 static unsigned frame_intervals[1001], interval_count;
 
@@ -617,6 +617,9 @@ static void flip(void)
                         texture_bytes / 1048576.0, program_binds, target_binds, (unsigned)reuse_state);
                 fclose(profile);
             }
+            fprintf(stderr, "[DEKO-NATIVE] %u/%u interleaved draws\n",
+                    native_vertex_draws, drawn - last_drawn);
+            native_vertex_draws = 0;
             draw_ticks = acquire_ticks = recording_ticks = 0;
             program_binds = target_binds = interval_count = 0;
             memset(frame_intervals, 0, sizeof frame_intervals);
@@ -1008,27 +1011,27 @@ static void upload_texture(const TextureStage *t)
     uploaded_bytes += t->bytes;
 }
 
-static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t bytes)
+static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
 {
     DkVtxAttribState attributes[NV2A_RAW_ATTRS];
     unsigned varying[NV2A_RAW_ATTRS];
     unsigned count = 0;
     for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
         attributes[a] = vertex_attributes[a];
-        if (b->attr_present & (1u << a)) {
+        if (!(b->attr_present & (1u << a))) {
+            attributes[a].bufferId = 1;
+        } else if (!(b->attr_native & (1u << a))) {
             attributes[a].offset = count * 16;
             varying[count++] = a;
-        } else {
-            attributes[a].bufferId = 1;
         }
     }
     /* A stride of zero supplies the same NV2A current attribute for every vertex. */
-    DkVtxBufferState buffers[2] = {{count * 16, 0}, {0, 0}};
-    if (bytes) {
+    DkVtxBufferState buffers[2 + NV2A_RAW_NATIVE_STREAMS] = {{count * 16, 0}, {0, 0}};
+    if (packed_bytes) {
         void *dst;
-        DkGpuAddr packed = upload(bytes, 256, &dst);
+        DkGpuAddr packed = upload(packed_bytes, 256, &dst);
         if (b->attr_packed) {
-            memcpy(dst, b->attrs, bytes);
+            memcpy(dst, b->attrs, packed_bytes);
         } else {
             uint8_t *out = dst;
             for (uint32_t v = 0; v < b->vertex_count; ++v) {
@@ -1037,14 +1040,60 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t bytes)
                     memcpy(out, source + varying[i] * 4, 16);
             }
         }
-        dkCmdBufBindVtxBuffer(commands, 0, packed, bytes);
+        dkCmdBufBindVtxBuffer(commands, 0, packed, packed_bytes);
     }
     void *constants;
     DkGpuAddr fixed = upload(sizeof b->attr_const, 256, &constants);
     memcpy(constants, b->attr_const, sizeof b->attr_const);
     dkCmdBufBindVtxBuffer(commands, 1, fixed, sizeof b->attr_const);
+
+    static const DkVtxAttribSize float_sizes[] = {
+        0, DkVtxAttribSize_1x32, DkVtxAttribSize_2x32,
+        DkVtxAttribSize_3x32, DkVtxAttribSize_4x32,
+    };
+    static const DkVtxAttribSize short_sizes[] = {
+        0, DkVtxAttribSize_1x16, DkVtxAttribSize_2x16,
+        DkVtxAttribSize_3x16, DkVtxAttribSize_4x16,
+    };
+    static const DkVtxAttribSize byte_sizes[] = {
+        0, DkVtxAttribSize_1x8, DkVtxAttribSize_2x8,
+        DkVtxAttribSize_3x8, DkVtxAttribSize_4x8,
+    };
+    for (unsigned i = 0; i < b->native_stream_count; ++i) {
+        const Nv2aNativeVertexStream *stream = &b->native_streams[i];
+        const unsigned slot = i + 2;
+        buffers[slot].stride = stream->stride;
+        for (unsigned remaining = stream->attributes; remaining; remaining &= remaining - 1) {
+            unsigned a = __builtin_ctz(remaining);
+            unsigned size = b->direct[a].size;
+            DkVtxAttribState *attr = &attributes[a];
+            attr->bufferId = slot;
+            attr->offset = b->direct[a].ptr - stream->data;
+            switch (b->direct[a].type) {
+            case 0:
+            case 4:
+                attr->size = byte_sizes[size];
+                attr->type = DkVtxAttribType_Unorm;
+                attr->isBgra = b->direct[a].type == 0;
+                break;
+            case 1:
+            case 5:
+                attr->size = short_sizes[size];
+                attr->type = b->direct[a].type == 1 ? DkVtxAttribType_Snorm : DkVtxAttribType_Sscaled;
+                break;
+            case 2:
+                attr->size = float_sizes[size];
+                break;
+            }
+        }
+        void *dst;
+        DkGpuAddr address = upload(stream->bytes, 256, &dst);
+        memcpy(dst, stream->data, stream->bytes);
+        dkCmdBufBindVtxBuffer(commands, slot, address, stream->bytes);
+    }
+    if (profile_render && b->native_stream_count) ++native_vertex_draws;
     dkCmdBufBindVtxAttribState(commands, attributes, NV2A_RAW_ATTRS);
-    dkCmdBufBindVtxBufferState(commands, buffers, 2);
+    dkCmdBufBindVtxBufferState(commands, buffers, 2 + b->native_stream_count);
     bound_layout = false;
 }
 
@@ -1063,14 +1112,17 @@ static void draw(const Nv2aRawBatch *b)
     Image *depth;
     Image *color = render_target(&b->surface, b->zeta_va, zmax_of(r[0x208 / 4]), &depth);
     bool compact = compact_vertices && b->attr_present != UINT16_MAX;
-    unsigned stride = compact ? __builtin_popcount(b->attr_present) * 16 : VERTEX_STRIDE;
-    uint64_t vertices = (uint64_t)b->vertex_count * stride, indices = (uint64_t)b->index_count * 4;
+    unsigned packed_mask = b->attr_present & (uint16_t)~b->attr_native;
+    unsigned stride = compact ? __builtin_popcount(packed_mask) * 16 : VERTEX_STRIDE;
+    uint64_t vertices = (uint64_t)b->vertex_count * stride;
+    uint64_t vertex_uploads = vertices + b->native_vertex_bytes;
+    uint64_t indices = (uint64_t)b->index_count * 4;
     TextureStage stages[4];
     for (unsigned i = 0; i < 4; ++i) {
         stages[i] = prepare_texture(b, i, (key.shader_program >> (5 * i)) & 31, color);
         if (stages[i].upload) upload_texture(&stages[i]);
     }
-    reserve(vertices + indices + 8192);
+    reserve(vertex_uploads + indices + 8192);
     uint64_t recording_start = profile_render ? armGetSystemTick() : 0;
     if (!reuse_state || bound_program != program) {
         const DkShader *shaders[] = {&program->vertex, &program->fragment};
@@ -1150,9 +1202,12 @@ void scrap_deko_install(void)
 {
     const char *compact = getenv("RECOMP_DEKO_COMPACT_VERTICES");
     compact_vertices = !compact || strcmp(compact, "0") != 0;
+    const char *native = getenv("RECOMP_DEKO_NATIVE_VERTICES");
+    bool native_vertices = compact_vertices && (!native || strcmp(native, "0") != 0);
     deko_backend = (Nv2aBackend){
         .clear = clear, .flip = flip, .draw_raw = draw,
-        .flags = compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0,
+        .flags = (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
+               | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0),
     };
     nv2a_backend_register(&deko_backend);
     fprintf(stderr, "[BOOT] live NV2A deko3d backend installed\n");

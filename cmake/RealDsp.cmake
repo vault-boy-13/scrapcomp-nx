@@ -3,16 +3,23 @@ set(DSP_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/xemu-dsp/dsp")
 if(NOT EXISTS "${DSP_DEPS}/interp/dsp_cpu.c")
     message(FATAL_ERROR "Run tools/fetch_xemu_dsp.py before configuring the game")
 endif()
+set(DSP_CPU_SOURCE "${DSP_DEPS}/interp/dsp_cpu.c")
+if(NINTENDO_SWITCH)
+    set(DSP_CPU_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/.deps/xemu-dsp-switch/dsp/interp/dsp_cpu.c")
+    if(NOT EXISTS "${DSP_CPU_SOURCE}")
+        message(FATAL_ERROR "Run tools/workspace.py build-game-switch to prepare the Switch DSP interpreter")
+    endif()
+endif()
 get_target_property(APU_SOURCES xbox_apu SOURCES)
 list(FILTER APU_SOURCES EXCLUDE REGEX "(^|/)apu_dsp[.]c$")
 set_property(TARGET xbox_apu PROPERTY SOURCES "${APU_SOURCES}")
 target_sources(xbox_apu PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/apu_dsp_real.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"
-    "${DSP_DEPS}/interp/dsp_cpu.c" "${DSP_DEPS}/dsp_dma.c")
+    "${DSP_CPU_SOURCE}" "${DSP_DEPS}/dsp_dma.c")
 target_include_directories(xbox_apu PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/audio" "${DSP_DEPS}"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/shim")
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/shim" "${DSP_DEPS}/interp")
 target_compile_definitions(xbox_apu PUBLIC XBOXRECOMP_REAL_DSP=1)
 if(MSVC)
     target_compile_options(xbox_apu PRIVATE /UNDEBUG /O2)
@@ -21,7 +28,7 @@ else()
 endif()
 if(NINTENDO_SWITCH AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # Optimize the interpreter and its per-instruction caller together.
-    set_property(SOURCE "${DSP_DEPS}/interp/dsp_cpu.c" "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"
+    set_property(SOURCE "${DSP_CPU_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"
         TARGET_DIRECTORY xbox_apu APPEND PROPERTY COMPILE_OPTIONS -O3 -flto)
 endif()
 if(NOT NINTENDO_SWITCH)

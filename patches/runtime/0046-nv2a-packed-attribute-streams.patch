@@ -1,0 +1,73 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3289,35 +3289,42 @@
+         stream[count].id = a;
+         ++count;
+     }
+-    float *out = s_raw_attrs;
+-    for (uint32_t v = 0; v < nv; ++v) {
+-        for (unsigned i = 0; i < count; ++i, out += 4) {
+-            const VertexAttr *attr = stream[i].attr;
+-            if (!stream[i].first) {
+-                if (!fetch_attr(attr, lo + v, out))
+-                    memcpy(out, s_gpu.attr_const[stream[i].id], sizeof s_gpu.attr_const[0]);
+-                continue;
++    unsigned dst_stride = count * 4;
++    for (unsigned i = 0; i < count; ++i) {
++        const VertexAttr *attr = stream[i].attr;
++        const uint8_t *p = stream[i].first;
++        float *dst = s_raw_attrs + i * 4;
++        if (!p) {
++            for (uint32_t v = 0; v < nv; ++v, dst += dst_stride)
++                if (!fetch_attr(attr, lo + v, dst))
++                    memcpy(dst, s_gpu.attr_const[stream[i].id], sizeof s_gpu.attr_const[0]);
++            continue;
++        }
++        switch (attr->size) {
++        case 4:
++            for (uint32_t v = 0; v < nv; ++v, dst += dst_stride)
++                memcpy(dst, p + (size_t)v * attr->stride, 16);
++            break;
++        case 3:
++            for (uint32_t v = 0; v < nv; ++v, dst += dst_stride) {
++                memcpy(dst, p + (size_t)v * attr->stride, 12);
++                dst[3] = 1.0f;
+             }
+-            const uint8_t *p = stream[i].first + (size_t)v * attr->stride;
+-            switch (attr->size) {
+-            case 4:
+-                memcpy(out, p, 16);
+-                break;
+-            case 3:
+-                memcpy(out, p, 12);
+-                out[3] = 1.0f;
+-                break;
+-            case 2:
+-                memcpy(out, p, 8);
+-                out[2] = 0.0f;
+-                out[3] = 1.0f;
+-                break;
+-            default:
+-                memcpy(out, p, 4);
+-                out[1] = out[2] = 0.0f;
+-                out[3] = 1.0f;
+-                break;
++            break;
++        case 2:
++            for (uint32_t v = 0; v < nv; ++v, dst += dst_stride) {
++                memcpy(dst, p + (size_t)v * attr->stride, 8);
++                dst[2] = 0.0f;
++                dst[3] = 1.0f;
+             }
++            break;
++        default:
++            for (uint32_t v = 0; v < nv; ++v, dst += dst_stride) {
++                memcpy(dst, p + (size_t)v * attr->stride, 4);
++                dst[1] = dst[2] = 0.0f;
++                dst[3] = 1.0f;
++            }
++            break;
+         }
+     }
+ }

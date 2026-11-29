@@ -1,0 +1,45 @@
+diff --git a/src/input/xinput_nx.c b/src/input/xinput_nx.c
+--- a/src/input/xinput_nx.c
++++ b/src/input/xinput_nx.c
+@@ -30,6 +30,9 @@
+  * (xbox_nx_pad_rumble): the Xbox's left, heavy motor as the low band, its
+  * right, light motor as the high band, on both sides of the pad.
+  *
++ * RECOMP_NX_PAD_MERGE=1 assigns all three sources to player 1 for
++ * single-player testing with the handheld and a virtual controller.
++ *
+  * RECOMP_NX_JOYCON=single puts players 1 and 2 in single Joy-Con mode, so
+  * the two detached Joy-Cons are one player each, held sideways:
+  *
+@@ -66,16 +69,19 @@
+ static Mutex    s_lock;
+ static int      s_positional;
+ static int      s_rotate = 1;
++static int      s_merge_slots;
+ 
+ static void nx_pad_init(void)
+ {
+     const char *layout = getenv("RECOMP_PAD_LAYOUT");
+     const char *joycon = getenv("RECOMP_NX_JOYCON");
+     const char *rotate = getenv("RECOMP_NX_JOYCON_ROTATE");
++    const char *merge_slots = getenv("RECOMP_NX_PAD_MERGE");
+     int i;
+ 
+     s_positional = layout && strcmp(layout, "position") == 0;
+     s_rotate = !(rotate && strcmp(rotate, "0") == 0);
++    s_merge_slots = merge_slots && strcmp(merge_slots, "1") == 0;
+     padConfigureInput(NX_PADS, HidNpadStyleSet_NpadStandard);
+     if (joycon && strcmp(joycon, "single") == 0) {
+         hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+@@ -98,7 +104,10 @@
+     for (i = 0; i < NX_SRCS; i++)
+         if (hidGetNpadStyleSet(s_src_id[i]))
+             on |= 1u << i;
+-    if (on & 4u) {                      /* No2 present: the usual split */
++    if (s_merge_slots) {
++        mask[0] = on;
++        mask[1] = 0;
++    } else if (on & 4u) {               /* No2 present: the usual split */
+         mask[0] = on & 3u;
+         mask[1] = 4u;
+         if (!mask[0]) {                 /* only No2: it is player 1 */

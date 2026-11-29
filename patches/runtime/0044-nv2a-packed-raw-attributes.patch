@@ -1,0 +1,61 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -150,6 +150,9 @@
+      * and equal direct[] pointers read the same vertex bytes, so a back end
+      * may reuse what it uploaded for the first (instancing). */
+     uint32_t        vtx_epoch;
++    /* NV2A_BACKEND_RAW_PACKED: attrs has one float4 per set attr_present
++     * bit per vertex, in ascending attribute order. Others use attr_const. */
++    uint8_t         attr_packed;
+ } Nv2aRawBatch;
+ 
+ /* Resolve a DMA offset the title programmed (texture, surface) to a guest VA. */
+@@ -172,6 +175,8 @@
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+ #define NV2A_BACKEND_RAW_DIRECT 0x1u
++/* Accept the packed float4 layout when no raw batch hook is installed. */
++#define NV2A_BACKEND_RAW_PACKED 0x2u
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3295,8 +3295,24 @@
+         if (s_gpu.attr[a].size && s_gpu.attr[a].stride)
+             present |= (uint16_t)(1u << a);
+     memset(&rb, 0, sizeof rb);
+-    if (raw_direct_on())
+-        direct = raw_direct_attrs(&rb, present, lo, nv);
++    rb.attr_packed = present != UINT16_MAX && !nv2a_raw_batch_hook
++                  && (s_backend->flags & NV2A_BACKEND_RAW_PACKED);
++    if (rb.attr_packed) {
++        uint32_t varying[NV2A_RAW_ATTRS], count = 0;
++        for (a = 0; a < NV2A_RAW_ATTRS; a++)
++            if (present & (1u << a))
++                varying[count++] = a;
++        float *out = s_raw_attrs;
++        for (i = 0; i < nv; i++)
++            for (uint32_t k = 0; k < count; k++, out += 4) {
++                a = varying[k];
++                if (!fetch_attr(&s_gpu.attr[a], lo + i, out))
++                    memcpy(out, s_gpu.attr_const[a], sizeof s_gpu.attr_const[a]);
++            }
++    } else {
++        if (raw_direct_on())
++            direct = raw_direct_attrs(&rb, present, lo, nv);
++    }
+     if (direct) {
+         /* Convert only what the back end cannot take as stored (CMP
+          * normals, arrays that run off their buffer). Most batches have
+@@ -3309,7 +3325,7 @@
+                 fetch_attr(&s_gpu.attr[a], lo + i,
+                            s_raw_attrs + ((size_t)i * NV2A_RAW_ATTRS + a) * 4);
+         }
+-    } else {
++    } else if (!rb.attr_packed) {
+         for (i = 0; i < nv; i++) {
+             float *v = s_raw_attrs + (size_t)i * NV2A_RAW_ATTRS * 4;
+             for (a = 0; a < NV2A_RAW_ATTRS; a++) {

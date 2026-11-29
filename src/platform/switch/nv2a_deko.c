@@ -57,6 +57,7 @@ typedef struct {
     bool upload, render_target, feedback, compressed;
 } TextureStage;
 
+static Nv2aBackend deko_backend;
 static DkDevice device;
 static DkQueue queue;
 static DkCmdBuf commands;
@@ -381,8 +382,6 @@ static void ready(void)
     maker.cbDebug = gpu_error;
     device = dkDeviceCreate(&maker);
     if (!device) fail("device creation failed", 0);
-    const char *compact = getenv("RECOMP_DEKO_COMPACT_VERTICES");
-    compact_vertices = !compact || strcmp(compact, "0") != 0;
     uint32_t cpu_access = compact_vertices ? DkMemBlockFlags_CpuCached : DkMemBlockFlags_CpuUncached;
     arena = memory(IN_FLIGHT * ARENA_BYTES, cpu_access | DkMemBlockFlags_GpuUncached);
     arena_cpu = dkMemBlockGetCpuAddr(arena);
@@ -1028,11 +1027,15 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t bytes)
     if (bytes) {
         void *dst;
         DkGpuAddr packed = upload(bytes, 256, &dst);
-        uint8_t *out = dst;
-        for (uint32_t v = 0; v < b->vertex_count; ++v) {
-            const float *source = b->attrs + (size_t)v * NV2A_RAW_ATTRS * 4;
-            for (unsigned i = 0; i < count; ++i, out += 16)
-                memcpy(out, source + varying[i] * 4, 16);
+        if (b->attr_packed) {
+            memcpy(dst, b->attrs, bytes);
+        } else {
+            uint8_t *out = dst;
+            for (uint32_t v = 0; v < b->vertex_count; ++v) {
+                const float *source = b->attrs + (size_t)v * NV2A_RAW_ATTRS * 4;
+                for (unsigned i = 0; i < count; ++i, out += 16)
+                    memcpy(out, source + varying[i] * 4, 16);
+            }
         }
         dkCmdBufBindVtxBuffer(commands, 0, packed, bytes);
     }
@@ -1145,8 +1148,13 @@ static void draw(const Nv2aRawBatch *b)
 
 void scrap_deko_install(void)
 {
-    static const Nv2aBackend backend = {.clear = clear, .flip = flip, .draw_raw = draw};
-    nv2a_backend_register(&backend);
+    const char *compact = getenv("RECOMP_DEKO_COMPACT_VERTICES");
+    compact_vertices = !compact || strcmp(compact, "0") != 0;
+    deko_backend = (Nv2aBackend){
+        .clear = clear, .flip = flip, .draw_raw = draw,
+        .flags = compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0,
+    };
+    nv2a_backend_register(&deko_backend);
     fprintf(stderr, "[BOOT] live NV2A deko3d backend installed\n");
 }
 

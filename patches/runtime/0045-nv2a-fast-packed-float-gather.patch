@@ -1,0 +1,93 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3258,6 +3258,70 @@
+ 
+ void (*nv2a_raw_batch_hook)(Nv2aRawBatch *rb, float *attrs);
+ 
++static void gather_packed_float(uint32_t lo, uint32_t nv, uint16_t present)
++{
++    const uint8_t *guest = (const uint8_t *)xbox_GetMemoryOffset();
++    const uint8_t *inline_data = (const uint8_t *)s_gpu.inline_buf;
++    size_t inline_bytes = (size_t)s_gpu.inline_count * 4;
++    struct {
++        const VertexAttr *attr;
++        const uint8_t *first;
++        unsigned id;
++    } stream[NV2A_RAW_ATTRS];
++    unsigned count = 0;
++    for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
++        if (!(present & (1u << a)))
++            continue;
++        const VertexAttr *attr = &s_gpu.attr[a];
++        const uint8_t *first = NULL;
++        if (attr->type == 2 && attr->size <= 4) {
++            size_t start = (size_t)attr->offset + (size_t)lo * attr->stride;
++            size_t end = start + (size_t)(nv - 1) * attr->stride + attr->size * sizeof(float);
++            if (s_gpu.inline_active) {
++                if (end <= inline_bytes)
++                    first = inline_data + start;
++            } else if (attr->offset) {
++                first = guest + start;
++            }
++        }
++        stream[count].attr = attr;
++        stream[count].first = first;
++        stream[count].id = a;
++        ++count;
++    }
++    float *out = s_raw_attrs;
++    for (uint32_t v = 0; v < nv; ++v) {
++        for (unsigned i = 0; i < count; ++i, out += 4) {
++            const VertexAttr *attr = stream[i].attr;
++            if (!stream[i].first) {
++                if (!fetch_attr(attr, lo + v, out))
++                    memcpy(out, s_gpu.attr_const[stream[i].id], sizeof s_gpu.attr_const[0]);
++                continue;
++            }
++            const uint8_t *p = stream[i].first + (size_t)v * attr->stride;
++            switch (attr->size) {
++            case 4:
++                memcpy(out, p, 16);
++                break;
++            case 3:
++                memcpy(out, p, 12);
++                out[3] = 1.0f;
++                break;
++            case 2:
++                memcpy(out, p, 8);
++                out[2] = 0.0f;
++                out[3] = 1.0f;
++                break;
++            default:
++                memcpy(out, p, 4);
++                out[1] = out[2] = 0.0f;
++                out[3] = 1.0f;
++                break;
++            }
++        }
++    }
++}
++
+ static void raw_batch(void)
+ {
+     Nv2aRawBatch rb;
+@@ -3298,17 +3362,7 @@
+     rb.attr_packed = present != UINT16_MAX && !nv2a_raw_batch_hook
+                   && (s_backend->flags & NV2A_BACKEND_RAW_PACKED);
+     if (rb.attr_packed) {
+-        uint32_t varying[NV2A_RAW_ATTRS], count = 0;
+-        for (a = 0; a < NV2A_RAW_ATTRS; a++)
+-            if (present & (1u << a))
+-                varying[count++] = a;
+-        float *out = s_raw_attrs;
+-        for (i = 0; i < nv; i++)
+-            for (uint32_t k = 0; k < count; k++, out += 4) {
+-                a = varying[k];
+-                if (!fetch_attr(&s_gpu.attr[a], lo + i, out))
+-                    memcpy(out, s_gpu.attr_const[a], sizeof s_gpu.attr_const[a]);
+-            }
++        gather_packed_float(lo, nv, present);
+     } else {
+         if (raw_direct_on())
+             direct = raw_direct_attrs(&rb, present, lo, nv);

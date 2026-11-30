@@ -1,0 +1,109 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -102,7 +102,7 @@
+     uint16_t        attr_present;   /* bit a: attribute a carries data */
+     const float    *attrs;          /* vertex_count x 16 x float4, [v][a][c];
+                                      * absent attributes read (0,0,0,1) */
+-    const uint32_t *indices;        /* into the gathered vertices */
++    const uint32_t *indices;        /* subtract index_base to address gathered vertices */
+     uint32_t        index_count;
+     const uint32_t *regs;           /* method shadow, 0x2000 bytes */
+     const uint32_t (*vp_program)[4];/* transform program slots */
+@@ -166,6 +166,7 @@
+     uint8_t         native_stream_count;
+     uint32_t        native_vertex_bytes;
+     Nv2aNativeVertexStream native_streams[NV2A_RAW_NATIVE_STREAMS];
++    uint32_t        index_base;     /* zero for already rebased indices */
+ } Nv2aRawBatch;
+ 
+ /* Resolve a DMA offset the title programmed (texture, surface) to a guest VA. */
+@@ -198,6 +199,11 @@
+ #define NV2A_BACKEND_RAW_CMP 0x10u
+ /* Stop transforming corners once their bounds rule out offscreen culling. */
+ #define NV2A_BACKEND_RAW_CULL_EARLY 0x20u
++/* Accept borrowed absolute indices and copy them before draw_raw returns. */
++#define NV2A_BACKEND_RAW_ABS_INDICES 0x40u
++
++void nv2a_copy_rebased_indices(uint32_t *out, const uint32_t *in,
++                               uint32_t count, uint32_t base, int simd);
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3455,11 +3455,30 @@
+     }
+ }
+ 
++void nv2a_copy_rebased_indices(uint32_t *out, const uint32_t *in,
++                               uint32_t count, uint32_t base, int simd)
++{
++    uint32_t i = 0;
++#if NV2A_RAW_NEON
++    if (simd) {
++        uint32x4_t offset = vdupq_n_u32(base);
++        for (; i + 4 <= count; i += 4)
++            vst1q_u32(out + i, vsubq_u32(vld1q_u32(in + i), offset));
++    }
++#else
++    (void)simd;
++#endif
++    for (; i < count; i++)
++        out[i] = in[i] - base;
++}
++
+ static void raw_batch(void)
+ {
+     Nv2aRawBatch rb;
+     uint32_t lo = 0xFFFFFFFFu, hi = 0, i, a, nv;
+     uint16_t present = 0, direct = 0;
++    const int abs_indices = !nv2a_raw_batch_hook &&
++                            (s_backend->flags & NV2A_BACKEND_RAW_ABS_INDICES);
+ 
+     attr_const_init();
+ 
+@@ -3494,12 +3513,12 @@
+         s_raw_attrs = (float *)malloc((size_t)s_raw_cap_v * NV2A_RAW_ATTRS * 4
+                                       * sizeof(float));
+     }
+-    if (s_gpu.idx_count > s_raw_cap_i) {
++    if (!abs_indices && s_gpu.idx_count > s_raw_cap_i) {
+         free(s_raw_idx);
+         s_raw_cap_i = s_gpu.idx_count + 1024;
+         s_raw_idx = (uint32_t *)malloc((size_t)s_raw_cap_i * sizeof(uint32_t));
+     }
+-    if (!s_raw_attrs || !s_raw_idx)
++    if (!s_raw_attrs || (!abs_indices && !s_raw_idx))
+         return;
+     for (a = 0; a < NV2A_RAW_ATTRS && a < NV_VERTEX_ATTRS; a++)
+         if (s_gpu.attr[a].size && s_gpu.attr[a].stride)
+@@ -3536,22 +3555,16 @@
+             }
+         }
+     }
+-    i = 0;
+-#if NV2A_RAW_NEON
+-    if (s_backend->flags & NV2A_BACKEND_RAW_SIMD) {
+-        uint32x4_t offset = vdupq_n_u32(lo);
+-        for (; i + 4 <= s_gpu.idx_count; i += 4)
+-            vst1q_u32(s_raw_idx + i, vsubq_u32(vld1q_u32(s_gpu.idx + i), offset));
+-    }
+-#endif
+-    for (; i < s_gpu.idx_count; i++)
+-        s_raw_idx[i] = s_gpu.idx[i] - lo;
++    if (!abs_indices)
++        nv2a_copy_rebased_indices(s_raw_idx, s_gpu.idx, s_gpu.idx_count, lo,
++                                  s_backend->flags & NV2A_BACKEND_RAW_SIMD);
+ 
+     rb.prim = s_gpu.prim;
+     rb.vertex_count = nv;
+     rb.attr_present = present;
+     rb.attrs = s_raw_attrs;
+-    rb.indices = s_raw_idx;
++    rb.indices = abs_indices ? s_gpu.idx : s_raw_idx;
++    rb.index_base = abs_indices ? lo : 0;
+     rb.index_count = s_gpu.idx_count;
+     rb.regs = s_reg;
+     rb.vp_program = (const uint32_t (*)[4])s_vp.prog;

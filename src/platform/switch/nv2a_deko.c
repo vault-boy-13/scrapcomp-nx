@@ -1177,7 +1177,11 @@ static void draw(const Nv2aRawBatch *b)
         dkCmdBufBindVtxBuffer(commands, 0, address, (uint32_t)vertices);
     }
     DkGpuAddr index_address = upload((uint32_t)indices, 16, &dst);
-    memcpy(dst, b->indices, (size_t)indices);
+    if (b->index_base)
+        nv2a_copy_rebased_indices(dst, b->indices, b->index_count, b->index_base,
+                                  deko_backend.flags & NV2A_BACKEND_RAW_SIMD);
+    else
+        memcpy(dst, b->indices, (size_t)indices);
     dkCmdBufBindIdxBuffer(commands, DkIdxFormat_Uint32, index_address);
     bind_target(color, depth);
     draw_state(b, color, depth);
@@ -1208,12 +1212,15 @@ void scrap_deko_install(void)
     bool packed_cmp = compact_vertices && (!cmp || strcmp(cmp, "0") != 0);
     const char *native = getenv("RECOMP_DEKO_NATIVE_VERTICES");
     bool native_vertices = compact_vertices && (!native || strcmp(native, "0") != 0);
+    const char *indices = getenv("RECOMP_DEKO_DIRECT_INDICES");
+    bool direct_indices = !indices || strcmp(indices, "0") != 0;
     deko_backend = (Nv2aBackend){
         .clear = clear, .flip = flip, .draw_raw = draw,
         .flags = NV2A_BACKEND_RAW_CULL_EARLY
                | (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
                | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0)
                | (vertex_simd ? NV2A_BACKEND_RAW_SIMD : 0)
+               | (direct_indices ? NV2A_BACKEND_RAW_ABS_INDICES : 0)
                | (packed_cmp ? NV2A_BACKEND_RAW_CMP : 0),
     };
     nv2a_backend_register(&deko_backend);

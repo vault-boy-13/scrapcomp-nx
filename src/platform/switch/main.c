@@ -159,7 +159,7 @@ static int configure_diagnostics(void)
         "RECOMP_DEKO_DECODE_BC",
         "RECOMP_DEKO_PROFILE", "RECOMP_DEKO_REUSE_STATE", "RECOMP_DEKO_COMPACT_VERTICES",
         "RECOMP_DEKO_NATIVE_VERTICES", "RECOMP_DEKO_VERTEX_SIMD",
-        "RECOMP_DEKO_PACKED_CMP",
+        "RECOMP_DEKO_PACKED_CMP", "RECOMP_DEKO_DIRECT_INDICES",
     };
     FILE *file = fopen(DIAGNOSTICS_FILE, "r");
     if (!file) {

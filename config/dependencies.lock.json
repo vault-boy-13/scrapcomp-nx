@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "51f9330bdadf571826b3f86f0eff9d1e10bd826f691fe483794b18c3d68bf966",
+      "tree_sha256": "b7221645b3eaf57722a0cdecfaa619b13031bd53a089a809b93a9fb1fcc26f95",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -86,6 +86,7 @@
     "patches/runtime/0048-arm64-simd-indices.patch": "1e73b3fd9054889d2652db85e41f298f9d55276cd40f713deeec0a3a0331d2d2",
     "patches/runtime/0049-exact-packed-cmp-gather.patch": "cfc3af965fad542fcc4b301eaa0548868748e0c921d4876a80975b40d38c0e4b",
     "patches/runtime/0050-deko-early-visible-cull.patch": "bddfc81c7c68b491b02b958e7d8944886531356492e9fdd7e6352c8bddbc5101",
+    "patches/runtime/0051-deko-index-upload-rebase.patch": "1393a235e9bf35a376df5ef93c0825be5dd7b9ab1c0c3f7c3654bc9b89edcfd2",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34"
   },

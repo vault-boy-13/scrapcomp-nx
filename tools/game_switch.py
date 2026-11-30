@@ -5,7 +5,9 @@ import os
 import shutil
 
 import workspace as ws
-from fetch_xemu_dsp import SWITCH_CPU, SWITCH_PATCH, fetch as fetch_dsp, prepare_switch_interpreter
+from fetch_xemu_dsp import (
+    SWITCH_DEST, SWITCH_FILES, fetch as fetch_dsp, prepare_switch_interpreter, switch_patches,
+)
 from game_host import input_inventory, prepare
 
 ROOT = ws.ROOT
@@ -24,7 +26,8 @@ def build_inputs(base):
         'config/dependencies.lock.json', 'config/xemu-dsp.lock.json',
         'runtime/xboxrecomp/.workspace-source.json', 'runtime/xboxrecomp/CMakeLists.txt',
     )]
-    paths += [SWITCH_CPU, SWITCH_PATCH]
+    paths += [SWITCH_DEST / relative for relative in SWITCH_FILES]
+    paths += switch_patches()
     paths += [path for subtree in ('src/runtime', 'src/audio', 'src/platform/switch',
                                   'runtime/xboxrecomp/src', 'runtime/xboxrecomp/include')
               for path in (ROOT / subtree).rglob('*') if path.is_file()]

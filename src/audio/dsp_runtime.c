@@ -97,13 +97,15 @@ void dsp_reset(DSPState *dsp)
 }
 void dsp_run(DSPState *dsp, int cycles)
 {
-    dsp->save_cycles+=cycles;
-    while(dsp->save_cycles>0) {
+    int remaining = dsp->save_cycles + cycles;
+    while (remaining > 0) {
         dsp56k_execute_instruction(&dsp->core);
-        dsp->save_cycles-=dsp->core.instr_cycle;
-        dsp->core.cycle_count+=dsp->core.instr_cycle;
-        if(dsp->core.is_idle) break;
+        remaining -= dsp->core.instr_cycle;
+        dsp->core.cycle_count += dsp->core.instr_cycle;
+        if (dsp->core.is_idle)
+            break;
     }
+    dsp->save_cycles = remaining;
 }
 void dsp_bootstrap(DSPState *dsp)
 {

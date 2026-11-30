@@ -1,0 +1,77 @@
+diff --git a/dsp/interp/dsp_cpu.c b/dsp/interp/dsp_cpu.c
+--- a/dsp/interp/dsp_cpu.c
++++ b/dsp/interp/dsp_cpu.c
+@@ -656,8 +656,9 @@
+     /* Process the PC */
+     dsp_postexecute_update_pc(dsp);
+ 
+-    /* Process Interrupts */
+-    dsp_postexecute_interrupts(dsp);
++    /* A pending or pipelined interrupt takes the full existing path. */
++    if (dsp->interrupt_counter || dsp->interrupt_state == DSP_INTERRUPT_DISABLED)
++        dsp_postexecute_interrupts(dsp);
+ 
+ 
+     dsp->num_inst += dsp->instr_cycle;
+@@ -896,6 +897,11 @@
+ 
+ uint32_t dsp56k_read_memory(dsp_core_t* dsp, int space, uint32_t address)
+ {
++    /* The first mixbuffer alias begins at $0c00. Plain X RAM does not
++     * require the peripheral/alias checks that follow. */
++    if (space == DSP_SPACE_X && address < 0xc00)
++        return dsp->xram[address];
++
+     assert((address & 0xFF000000) == 0);
+ 
+     if (space == DSP_SPACE_X) {
+@@ -936,6 +942,10 @@
+ static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint32_t value)
+ {
+     assert((value & 0xFF000000) == 0);
++    if (space == DSP_SPACE_X && address < 0xc00) {
++        dsp->xram[address] = value;
++        return;
++    }
+     assert((address & 0xFF000000) == 0);
+ 
+     if (space == DSP_SPACE_X) {
+diff --git a/dsp/interp/dsp_emu.c.inc b/dsp/interp/dsp_emu.c.inc
+--- a/dsp/interp/dsp_emu.c.inc
++++ b/dsp/interp/dsp_emu.c.inc
+@@ -89,27 +89,20 @@
+     int16_t r_reg, orig_modifier=modifier;
+ 
+     modulo = dsp->registers[DSP_REG_M0+numreg]+1;
+-    bufsize = 1;
+-    bufmask = BITMASK(16);
+-    while (bufsize < modulo) {
+-        bufsize <<= 1;
+-        bufmask <<= 1;
+-    }
++    /* The caller routes M=0 to bit reversal, so modulo is 2..32768. */
++    bufsize = 1u << (32 - __builtin_clz((unsigned)modulo - 1));
++    bufmask = (uint16_t)~(bufsize - 1u);
+ 
+     lobound = dsp->registers[DSP_REG_R0+numreg] & bufmask;
+     hibound = lobound + modulo - 1;
+ 
+     r_reg = (int16_t) dsp->registers[DSP_REG_R0+numreg];
+ 
+-    if (orig_modifier>modulo) {
+-        while (modifier>bufsize) {
+-            r_reg += bufsize;
+-            modifier -= bufsize;
+-        }
+-        while (modifier<-bufsize) {
+-            r_reg -= bufsize;
+-            modifier += bufsize;
+-        }
++    if (orig_modifier > modulo && modifier > bufsize) {
++        /* Leave the last positive step for the ordinary modulo adjustment. */
++        uint32_t whole = ((uint32_t)modifier - 1u) & ~(bufsize - 1u);
++        r_reg = (int16_t)(r_reg + (int32_t)whole);
++        modifier -= whole;
+     }
+ 
+     r_reg += modifier;

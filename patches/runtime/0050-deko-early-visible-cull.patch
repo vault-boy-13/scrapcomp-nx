@@ -1,0 +1,46 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -196,6 +196,8 @@
+ #define NV2A_BACKEND_RAW_SIMD 0x8u
+ /* Convert packed CMP normals with tables of the exact scalar results. */
+ #define NV2A_BACKEND_RAW_CMP 0x10u
++/* Stop transforming corners once their bounds rule out offscreen culling. */
++#define NV2A_BACKEND_RAW_CULL_EARLY 0x20u
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2957,6 +2957,12 @@
+     const VpcProg *p = NULL;
+     int k, dsign = 0;
+     const float margin = 2.0f;
++    const float left = (float)s_gpu.clip_x - margin;
++    const float right = (float)(s_gpu.clip_x + s_gpu.clip_w) + margin;
++    const float top = (float)s_gpu.clip_y - margin;
++    const float bottom = (float)(s_gpu.clip_y + s_gpu.clip_h) + margin;
++    const int early_visible = !s_cull.stats && s_backend
++                            && (s_backend->flags & NV2A_BACKEND_RAW_CULL_EARLY);
+ 
+     if (vp) {
+         p = vpc_get();
+@@ -3025,11 +3031,12 @@
+         if (x > sx1) sx1 = x;
+         if (y < sy0) sy0 = y;
+         if (y > sy1) sy1 = y;
+-    }
+-    return sx1 < (float)s_gpu.clip_x - margin
+-        || sx0 > (float)(s_gpu.clip_x + s_gpu.clip_w) + margin
+-        || sy1 < (float)s_gpu.clip_y - margin
+-        || sy0 > (float)(s_gpu.clip_y + s_gpu.clip_h) + margin;
++        /* Subsequent corners only expand these bounds or make the existing
++         * conservative fallback decline to cull the batch. */
++        if (early_visible && sx1 >= left && sx0 <= right && sy1 >= top && sy0 <= bottom)
++            return 0;
++    }
++    return sx1 < left || sx0 > right || sy1 < top || sy0 > bottom;
+ behind:
+     s_cull.behind++;
+     return 0;

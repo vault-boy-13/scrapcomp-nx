@@ -10,8 +10,13 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / '.deps/xemu-dsp'
-SWITCH_CPU = ROOT / '.deps/xemu-dsp-switch/dsp/interp/dsp_cpu.c'
-SWITCH_PATCH = ROOT / 'patches/xemu-dsp/0001-native-fractional-multiply.patch'
+SWITCH_DEST = ROOT / '.deps/xemu-dsp-switch'
+SWITCH_FILES = (Path('dsp/interp/dsp_cpu.c'), Path('dsp/interp/dsp_emu.c.inc'))
+SWITCH_PATCH_DIR = ROOT / 'patches/xemu-dsp'
+
+
+def switch_patches():
+    return sorted(SWITCH_PATCH_DIR.glob('*.patch'))
 
 def fetch():
     lock = json.loads((ROOT/'config/xemu-dsp.lock.json').read_text())
@@ -30,21 +35,23 @@ def fetch():
     return DEST
 
 def prepare_switch_interpreter():
-    """Materialize the Switch-only patch from the verified original."""
-    relative = Path('dsp/interp/dsp_cpu.c')
-    original = (DEST / relative).read_bytes()
+    """Materialize the Switch-only interpreter files from the verified originals."""
     with tempfile.TemporaryDirectory(prefix='xemu-dsp-', dir=DEST.parent) as scratch:
         stage = Path(scratch)
-        cpu = stage / relative
-        cpu.parent.mkdir(parents=True)
-        cpu.write_bytes(original)
-        subprocess.run(['rtk', 'proxy', 'git', 'apply',
-                        f'--directory={stage.relative_to(ROOT).as_posix()}', str(SWITCH_PATCH)],
-                       cwd=ROOT, check=True)
-        if not SWITCH_CPU.is_file() or SWITCH_CPU.read_bytes() != cpu.read_bytes():
-            SWITCH_CPU.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(cpu, SWITCH_CPU)
-    return SWITCH_CPU
+        for relative in SWITCH_FILES:
+            staged = stage / relative
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes((DEST / relative).read_bytes())
+        for patch in switch_patches():
+            subprocess.run(['rtk', 'proxy', 'git', 'apply',
+                            f'--directory={stage.relative_to(ROOT).as_posix()}', str(patch)],
+                           cwd=ROOT, check=True)
+        for relative in SWITCH_FILES:
+            revised = stage / relative
+            target = SWITCH_DEST / relative
+            if not target.is_file() or target.read_bytes() != revised.read_bytes():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(revised, target)
 
 
 if __name__ == '__main__':

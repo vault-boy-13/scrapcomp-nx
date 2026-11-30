@@ -1,0 +1,80 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -194,6 +194,8 @@
+ #define NV2A_BACKEND_RAW_NATIVE 0x4u
+ /* Find and rebase index ranges with ARM64 SIMD. */
+ #define NV2A_BACKEND_RAW_SIMD 0x8u
++/* Convert packed CMP normals with tables of the exact scalar results. */
++#define NV2A_BACKEND_RAW_CMP 0x10u
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3383,6 +3383,30 @@
+ 
+ void (*nv2a_raw_batch_hook)(Nv2aRawBatch *rb, float *attrs);
+ 
++/* CMP component domains are small. Keep the precise x86 conversion,
++ * including the values just below -1, without dividing per vertex. */
++static void gather_packed_cmp(const uint8_t *p, uint32_t nv, unsigned stride,
++                              float *dst, unsigned dst_stride)
++{
++    static float cmp11[2048], cmp10[1024];
++    static int ready;
++    if (!ready) {
++        for (unsigned i = 0; i < 2048; ++i)
++            cmp11[i] = (float)((int)i - (int)((i & 1024u) * 2)) / 1023.0f;
++        for (unsigned i = 0; i < 1024; ++i)
++            cmp10[i] = (float)((int)i - (int)((i & 512u) * 2)) / 511.0f;
++        ready = 1;
++    }
++    for (uint32_t v = 0; v < nv; ++v, p += stride, dst += dst_stride) {
++        uint32_t word;
++        memcpy(&word, p, sizeof word);
++        dst[0] = cmp11[word & 2047u];
++        dst[1] = cmp11[(word >> 11) & 2047u];
++        dst[2] = cmp10[word >> 22];
++        dst[3] = 1.0f;
++    }
++}
++
+ static void gather_packed_float(uint32_t lo, uint32_t nv, uint16_t present)
+ {
+     const uint8_t *guest = (const uint8_t *)xbox_GetMemoryOffset();
+@@ -3394,14 +3418,20 @@
+         unsigned id;
+     } stream[NV2A_RAW_ATTRS];
+     unsigned count = 0;
++    int cmp = s_backend->flags & NV2A_BACKEND_RAW_CMP;
+     for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
+         if (!(present & (1u << a)))
+             continue;
+         const VertexAttr *attr = &s_gpu.attr[a];
+         const uint8_t *first = NULL;
+-        if (attr->type == 2 && attr->size <= 4) {
++        unsigned bytes = 0;
++        if (attr->type == 2 && attr->size <= 4)
++            bytes = attr->size * sizeof(float);
++        else if (cmp && attr->type == 6)
++            bytes = sizeof(uint32_t);
++        if (bytes) {
+             size_t start = (size_t)attr->offset + (size_t)lo * attr->stride;
+-            size_t end = start + (size_t)(nv - 1) * attr->stride + attr->size * sizeof(float);
++            size_t end = start + (size_t)(nv - 1) * attr->stride + bytes;
+             if (s_gpu.inline_active) {
+                 if (end <= inline_bytes)
+                     first = inline_data + start;
+@@ -3423,6 +3453,10 @@
+             for (uint32_t v = 0; v < nv; ++v, dst += dst_stride)
+                 if (!fetch_attr(attr, lo + v, dst))
+                     memcpy(dst, s_gpu.attr_const[stream[i].id], sizeof s_gpu.attr_const[0]);
++            continue;
++        }
++        if (attr->type == 6) {
++            gather_packed_cmp(p, nv, attr->stride, dst, dst_stride);
+             continue;
+         }
+         switch (attr->size) {

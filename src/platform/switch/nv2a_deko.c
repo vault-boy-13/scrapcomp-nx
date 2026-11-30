@@ -1202,12 +1202,19 @@ void scrap_deko_install(void)
 {
     const char *compact = getenv("RECOMP_DEKO_COMPACT_VERTICES");
     compact_vertices = !compact || strcmp(compact, "0") != 0;
+    const char *simd = getenv("RECOMP_DEKO_VERTEX_SIMD");
+    bool vertex_simd = !simd || strcmp(simd, "0") != 0;
+    const char *cmp = getenv("RECOMP_DEKO_PACKED_CMP");
+    bool packed_cmp = compact_vertices && (!cmp || strcmp(cmp, "0") != 0);
     const char *native = getenv("RECOMP_DEKO_NATIVE_VERTICES");
     bool native_vertices = compact_vertices && (!native || strcmp(native, "0") != 0);
     deko_backend = (Nv2aBackend){
         .clear = clear, .flip = flip, .draw_raw = draw,
-        .flags = (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
-               | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0),
+        .flags = NV2A_BACKEND_RAW_CULL_EARLY
+               | (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
+               | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0)
+               | (vertex_simd ? NV2A_BACKEND_RAW_SIMD : 0)
+               | (packed_cmp ? NV2A_BACKEND_RAW_CMP : 0),
     };
     nv2a_backend_register(&deko_backend);
     fprintf(stderr, "[BOOT] live NV2A deko3d backend installed\n");

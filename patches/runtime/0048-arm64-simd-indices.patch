@@ -1,0 +1,65 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -192,6 +192,8 @@
+ #define NV2A_BACKEND_RAW_PACKED 0x2u
+ /* Accept native float, byte and short attributes as part of a packed batch. */
+ #define NV2A_BACKEND_RAW_NATIVE 0x4u
++/* Find and rebase index ranges with ARM64 SIMD. */
++#define NV2A_BACKEND_RAW_SIMD 0x8u
+ 
+ /* Optional, set by the game project: sees every raw batch just before the
+  * back end gets it and may change it. attrs is rb->attrs, writable; an
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -36,6 +36,10 @@
+  * Morton order, not a second one that can disagree with it. */
+ #include "../d3d/d3d8_swizzle.h"
+ #include "nv2a_backend.h"
++#if defined(__SWITCH__) && defined(__aarch64__)
++#include <arm_neon.h>
++#define NV2A_RAW_NEON 1
++#endif
+ 
+ extern ptrdiff_t xbox_GetMemoryOffset(void);
+ extern void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
+@@ -3418,7 +3422,20 @@
+ 
+     attr_const_init();
+ 
+-    for (i = 0; i < s_gpu.idx_count; i++) {
++    i = 0;
++#if NV2A_RAW_NEON
++    if (s_backend->flags & NV2A_BACKEND_RAW_SIMD) {
++        uint32x4_t min = vdupq_n_u32(lo), max = vdupq_n_u32(hi);
++        for (; i + 4 <= s_gpu.idx_count; i += 4) {
++            uint32x4_t indices = vld1q_u32(s_gpu.idx + i);
++            min = vminq_u32(min, indices);
++            max = vmaxq_u32(max, indices);
++        }
++        lo = vminvq_u32(min);
++        hi = vmaxvq_u32(max);
++    }
++#endif
++    for (; i < s_gpu.idx_count; i++) {
+         if (s_gpu.idx[i] < lo) lo = s_gpu.idx[i];
+         if (s_gpu.idx[i] > hi) hi = s_gpu.idx[i];
+     }
+@@ -3478,7 +3495,15 @@
+             }
+         }
+     }
+-    for (i = 0; i < s_gpu.idx_count; i++)
++    i = 0;
++#if NV2A_RAW_NEON
++    if (s_backend->flags & NV2A_BACKEND_RAW_SIMD) {
++        uint32x4_t offset = vdupq_n_u32(lo);
++        for (; i + 4 <= s_gpu.idx_count; i += 4)
++            vst1q_u32(s_raw_idx + i, vsubq_u32(vld1q_u32(s_gpu.idx + i), offset));
++    }
++#endif
++    for (; i < s_gpu.idx_count; i++)
+         s_raw_idx[i] = s_gpu.idx[i] - lo;
+ 
+     rb.prim = s_gpu.prim;

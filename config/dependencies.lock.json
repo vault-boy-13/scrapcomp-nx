@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "b7221645b3eaf57722a0cdecfaa619b13031bd53a089a809b93a9fb1fcc26f95",
+      "tree_sha256": "8b00bc169ce78c5ecd79a94c0a3bb53bc800e4fee787e189de187a14ef9ee6f9",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -87,6 +87,10 @@
     "patches/runtime/0049-exact-packed-cmp-gather.patch": "cfc3af965fad542fcc4b301eaa0548868748e0c921d4876a80975b40d38c0e4b",
     "patches/runtime/0050-deko-early-visible-cull.patch": "bddfc81c7c68b491b02b958e7d8944886531356492e9fdd7e6352c8bddbc5101",
     "patches/runtime/0051-deko-index-upload-rebase.patch": "1393a235e9bf35a376df5ef93c0825be5dd7b9ab1c0c3f7c3654bc9b89edcfd2",
+    "patches/runtime/0053-deko-gather-in-upload.patch": "1abcc90f438d4128545a19ba8f31d71f2206486963b1f166219fcdc9b5c42e32",
+    "patches/runtime/0055-deko-draw-input-selection.patch": "daf00ec5a46f3cda973768d21826d7c1d753a90f88e09ecdd4f6487075455538",
+    "patches/runtime/0056-fuse-packed-index-ingestion.patch": "422919394efc01c543cfa347c0c6e1c542076d05e609a8dcdf816a6d495fe54e",
+    "patches/runtime/0057-repack-unaligned-native-vertices.patch": "eae40f8832f7f978b0f3f47f0b9a3deb50033f2163479ae2e28cfe63c022f072",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34"
   },

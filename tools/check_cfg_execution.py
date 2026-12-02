@@ -37,10 +37,11 @@ def main():
         plan = {'owner': base, 'end': end, 'interiors': [split]}
         if args.plan is not None:
             plan = json.loads(args.plan.read_text(encoding='utf-8-sig'))
-        if plan != {'owner': base, 'end': end, 'interiors': [split]}:
-            raise ValueError('Plan must cover the complete owner and exactly the false interior entry')
+        if plan is not None and plan != {'owner': base, 'end': end, 'interiors': [split]}:
+            raise ValueError('Recovery plan disagrees with the fixture bounds or entry census')
         translator = FunctionTranslator(raw.ljust(0x100, b'\xcc'), database)
-        translator.coalesce_function(plan['owner'], plan['end'], plan['interiors'])
+        if plan is not None:
+            translator.coalesce_function(plan['owner'], plan['end'], plan['interiors'])
         body = translator.translate_function(base, translator.func_db[base])
         report.update(check_native(directory, body))
     except Exception as error:

@@ -1,0 +1,87 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -95,6 +95,9 @@
+     const uint8_t *data;
+     uint32_t stride, bytes;
+     uint16_t attributes;
++    /* Nonzero when the source needs padding between native attributes. */
++    uint16_t source_stride;
++    uint8_t offsets[NV2A_RAW_ATTRS], widths[NV2A_RAW_ATTRS];
+ } Nv2aNativeVertexStream;
+ typedef struct {
+     uint32_t        prim;           /* SET_BEGIN_END op: 1 points .. 10 polygon */
+@@ -203,6 +206,7 @@
+ #define NV2A_BACKEND_RAW_SELECT_INPUTS 0x100u
+ #define NV2A_BACKEND_RAW_FUSED_INDICES 0x200u
+ #define NV2A_BACKEND_RAW_TRACE 0x400u
++#define NV2A_BACKEND_RAW_REPACK_NATIVE 0x800u
+ 
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3277,7 +3277,11 @@
+         uint32_t stride;
+         uint16_t attributes;
+         unsigned count;
++        int needs_padding;
+     } groups[NV2A_RAW_NATIVE_STREAMS] = {0};
++    uint8_t widths[NV2A_RAW_ATTRS];
++    const int repack = !s_gpu.inline_active &&
++                       (s_backend->flags & NV2A_BACKEND_RAW_REPACK_NATIVE);
+     unsigned used = 0;
+     const uint8_t *base = s_gpu.inline_active ? (const uint8_t *)s_gpu.inline_buf
+                                              : (const uint8_t *)xbox_GetMemoryOffset();
+@@ -3287,8 +3291,8 @@
+             continue;
+         const VertexAttr *attr = &s_gpu.attr[a];
+         const unsigned n = attr->size;
+-        if (n > 4 || (!s_gpu.inline_active && !attr->offset) ||
+-            ((attr->offset | attr->stride) & 3))
++        int needs_padding = (attr->offset | attr->stride) & 3;
++        if (n > 4 || (!s_gpu.inline_active && !attr->offset) || (needs_padding && !repack))
+             continue;
+         unsigned elem;
+         switch (attr->type) {
+@@ -3329,6 +3333,8 @@
+         }
+         groups[g].attributes |= (uint16_t)(1u << a);
+         ++groups[g].count;
++        groups[g].needs_padding |= needs_padding;
++        widths[a] = (uint8_t)elem;
+         rb->direct[a].ptr = base + first;
+         rb->direct[a].type = attr->type;
+         rb->direct[a].size = n;
+@@ -3336,11 +3342,28 @@
+     }
+     for (unsigned g = 0; g < used; ++g) {
+         size_t bytes = (size_t)(count - 1) * groups[g].stride + groups[g].end - groups[g].first;
++        Nv2aNativeVertexStream *stream = &rb->native_streams[rb->native_stream_count];
++        uint32_t stride = groups[g].stride;
++        stream->source_stride = 0;
++        if (groups[g].needs_padding) {
++            /* Preserve the original scalar formats and give every attribute
++             * and row a four-byte aligned destination for the GPU. */
++            stride = 0;
++            for (unsigned a = 0; a < NV2A_RAW_ATTRS; ++a) {
++                if (!(groups[g].attributes & (1u << a)))
++                    continue;
++                stream->offsets[a] = (uint8_t)stride;
++                stream->widths[a] = widths[a];
++                stride += (widths[a] + 3u) & ~3u;
++            }
++            bytes = (size_t)stride * count;
++            stream->source_stride = groups[g].stride;
++        }
+         if (bytes > (size_t)count * groups[g].count * 16)
+             continue;
+-        Nv2aNativeVertexStream *stream = &rb->native_streams[rb->native_stream_count++];
++        ++rb->native_stream_count;
+         stream->data = base + groups[g].first;
+-        stream->stride = groups[g].stride;
++        stream->stride = stride;
+         stream->bytes = (uint32_t)bytes;
+         stream->attributes = groups[g].attributes;
+         rb->native_vertex_bytes += stream->bytes;

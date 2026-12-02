@@ -4,6 +4,7 @@
 #include "gl_lighting.h"
 #include "nv2a_backend.h"
 #include "xbox_memory_layout.h"
+#include <arm_neon.h>
 #include <deko3d.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <switch.h>
 
 #define SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders.bin"
+#define USAGE_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders-usage.bin"
 #define MISSED_FILE "sdmc:/switch/scrapcomp-nx/diag/deko-missing.nvpc"
 enum {
     SCREEN_W = 1280, SCREEN_H = 720, ARENA_BYTES = 32 * 1024 * 1024,
@@ -33,6 +35,7 @@ typedef struct {
 typedef struct {
     uint64_t id;
     DkShader vertex, fragment;
+    uint16_t inputs, const_rows;
 } Program;
 typedef struct {
     float surf[4], matrix[16], offset[4], aa[2];
@@ -70,7 +73,7 @@ enum { VERTEX_STRIDE = NV2A_RAW_ATTRS * 16, VP_CONSTANTS = 192 };
 enum { VP_CONSTANT_BYTES = VP_CONSTANTS * 4 * sizeof(float) };
 static struct {
     uint8_t data[VP_CONSTANT_BYTES];
-    uint32_t size;
+    uint32_t size, padded;
     DkGpuAddr address;
     bool valid;
 } vertex_constants;
@@ -98,13 +101,146 @@ static bool trace_transfers;
 static unsigned sync_io_after;
 static bool decode_bc;
 static bool profile_render, reuse_state, compact_vertices;
-static Program *bound_program;
+static const Program *bound_program;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
+enum { DRAW_INPUT_USAGE = 1, DRAW_REUSE_BINDINGS = 2, DRAW_UINT16 = 4,
+       DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16 };
+static unsigned draw_optimizations;
+static bool usage_shader_library;
+static struct {
+    DkVtxAttribState attributes[NV2A_RAW_ATTRS];
+    DkVtxBufferState buffers[2 + NV2A_RAW_NATIVE_STREAMS];
+    unsigned buffer_count;
+    bool valid;
+} compact_binding;
+static struct {
+    float values[NV2A_RAW_ATTRS][4];
+    DkGpuAddr gpu;
+    bool valid;
+} current_attributes;
+typedef struct {
+    const Image *image;
+    uint32_t addr_u, addr_v, filter, pitch, width, height;
+} TextureBindingKey;
+static struct {
+    TextureBindingKey keys[4];
+    float scale[4][4];
+    bool valid;
+} texture_binding;
+static struct {
+    uint64_t omitted_attributes, saved_uniform_bytes, saved_descriptor_bytes;
+    uint64_t saved_index_bytes, layout_reuse, saved_current_bytes, vertex_bytes;
+} optimization_stats;
 static uint64_t draw_ticks, acquire_ticks, recording_ticks;
 static unsigned program_binds, target_binds, native_vertex_draws;
 static uint64_t last_presentation;
 static unsigned frame_intervals[1001], interval_count;
+
+/* One request ID per capture. The hot path writes only to a bounded
+ * in-memory array; SD output starts after the last captured frame. */
+#define ORBIT_TRACE_DIR "sdmc:/switch/scrapcomp-nx/diag/"
+enum { ORBIT_TRACE_FRAMES = 5, ORBIT_TRACE_ROWS = 8192 };
+typedef struct {
+    uint64_t end_tick, index_ticks, cull_ticks, raw_ticks, texture_ticks;
+    uint64_t vertex_ticks, index_upload_ticks, draw_ticks, index_hash;
+    uint32_t frame, culled, primitive, first_vertex, vertices, indices, prefetched;
+    uint32_t color, depth, blend, depth_test, stencil, program, xform;
+    uint32_t attr_mask, native_mask, native_bytes, packed_bytes, index_bytes, vp_start;
+    uint32_t offsets[16], formats[16];
+} OrbitTraceRow;
+_Static_assert(sizeof(OrbitTraceRow) == 280, "Orbit trace record layout");
+static struct {
+    OrbitTraceRow *rows;
+    unsigned request, first_frame, count, mode;
+    bool enabled;
+} orbit_trace;
+
+static void orbit_trace_draw(const Nv2aRawBatch *batch, bool culled,
+                             uint64_t end, uint64_t texture, uint64_t vertex,
+                             uint64_t index_upload, uint64_t draw,
+                             uint32_t packed_bytes, uint32_t index_bytes)
+{
+    if (orbit_trace.count == ORBIT_TRACE_ROWS)
+        return;
+
+    const uint32_t *r = batch->regs;
+    OrbitTraceRow *row = &orbit_trace.rows[orbit_trace.count++];
+    *row = (OrbitTraceRow) {
+        .end_tick = end, .index_ticks = batch->trace_index_ticks,
+        .cull_ticks = batch->trace_cull_ticks, .raw_ticks = batch->trace_raw_ticks,
+        .texture_ticks = texture, .vertex_ticks = vertex,
+        .index_upload_ticks = index_upload, .draw_ticks = draw,
+        .frame = flips, .culled = culled, .primitive = batch->prim,
+        .first_vertex = batch->first_vertex, .vertices = batch->vertex_count,
+        .indices = batch->index_count, .prefetched = batch->trace_prefetched_indices,
+        .color = r[0x0210 / 4], .depth = r[0x0214 / 4],
+        .blend = r[0x0304 / 4], .depth_test = r[0x030c / 4],
+        .stencil = r[0x032c / 4], .program = r[0x1e70 / 4], .xform = batch->xform,
+        .attr_mask = batch->attr_present, .native_mask = batch->attr_native,
+        .native_bytes = batch->native_vertex_bytes, .packed_bytes = packed_bytes,
+        .index_bytes = index_bytes, .vp_start = batch->vp_start,
+    };
+    memcpy(row->offsets, r + 0x1720 / 4, sizeof row->offsets);
+    memcpy(row->formats, r + 0x1760 / 4, sizeof row->formats);
+    if (!culled) {
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (uint32_t i = 0; i < batch->index_count; ++i)
+            hash = (hash ^ (batch->indices[i] - batch->index_base)) * UINT64_C(1099511628211);
+        row->index_hash = hash;
+    }
+}
+
+static void orbit_trace_culled(const Nv2aRawBatch *batch)
+{
+    orbit_trace_draw(batch, true, armGetSystemTick(), 0, 0, 0, 0, 0, 0);
+}
+
+static void orbit_trace_flip(void)
+{
+    if (!orbit_trace.enabled) return;
+    if (deko_backend.flags & NV2A_BACKEND_RAW_TRACE) {
+        if (flips - orbit_trace.first_frame < ORBIT_TRACE_FRAMES &&
+            orbit_trace.count < ORBIT_TRACE_ROWS)
+            return;
+        deko_backend.flags &= ~NV2A_BACKEND_RAW_TRACE;
+        char path[128];
+        snprintf(path, sizeof path, ORBIT_TRACE_DIR "orbit-draw-%u.bin", orbit_trace.request);
+        FILE *file = fopen(path, "wb");
+        if (file) {
+            uint32_t header[] = {0x3154524fu, sizeof *orbit_trace.rows, orbit_trace.count,
+                                 orbit_trace.mode, flips - orbit_trace.first_frame};
+            int written = fwrite(header, sizeof header, 1, file) == 1 &&
+                          fwrite(orbit_trace.rows, sizeof *orbit_trace.rows,
+                                 orbit_trace.count, file) == orbit_trace.count;
+            if (fclose(file) || !written)
+                fprintf(stderr, "[ORBIT-TRACE] incomplete capture %u\n", orbit_trace.request);
+        } else {
+            perror(path);
+        }
+        free(orbit_trace.rows);
+        orbit_trace.rows = NULL;
+        return;
+    }
+    if (flips % 8) return;
+    FILE *file = fopen(ORBIT_TRACE_DIR "orbit-draw.request", "r");
+    if (!file) return;
+    unsigned request;
+    int count = fscanf(file, "%u", &request);
+    fclose(file);
+    if (count != 1 || !request || request == orbit_trace.request) return;
+    orbit_trace.rows = malloc(sizeof *orbit_trace.rows * ORBIT_TRACE_ROWS);
+    if (!orbit_trace.rows) {
+        fprintf(stderr, "[ORBIT-TRACE] unable to allocate trace buffer\n");
+        orbit_trace.request = request;
+        return;
+    }
+    orbit_trace.request = request;
+    orbit_trace.first_frame = flips;
+    orbit_trace.count = 0;
+    orbit_trace.mode = draw_optimizations;
+    deko_backend.flags |= NV2A_BACKEND_RAW_TRACE;
+}
 
 extern void nv2a_host_frame_presented(uint32_t width, uint32_t height);
 
@@ -197,6 +333,7 @@ static void submit(void)
     bound_program = NULL;
     bound_color = bound_depth = 0;
     bound_layout = false;
+    compact_binding.valid = current_attributes.valid = texture_binding.valid = false;
     vertex_constants.valid = false;
 }
 
@@ -239,17 +376,26 @@ static void uniform(DkStage stage, uint32_t binding, const void *data, uint32_t 
     dkCmdBufBindUniformBuffer(commands, stage, binding, address, padded);
 }
 
-static void bind_vertex_constants(const Nv2aRawBatch *batch)
+static void bind_vertex_constants(const Nv2aRawBatch *batch, const Program *program)
 {
     if (batch->vp_const_count > VP_CONSTANTS)
         fail("invalid vertex constant count", batch->vp_const_count);
-    uint32_t size = batch->vp_const_count * 4 * sizeof(float);
-    uint32_t padded = align_up(VP_CONSTANT_BYTES, DK_UNIFORM_BUF_ALIGNMENT);
+    uint32_t rows = batch->vp_const_count;
+    uint32_t buffer_rows = VP_CONSTANTS;
+    if ((draw_optimizations & DRAW_INPUT_USAGE) && !nv2a_raw_batch_hook) {
+        buffer_rows = program->const_rows;
+        if (rows > buffer_rows) rows = buffer_rows;
+    }
+    uint32_t size = rows * 4 * sizeof(float);
+    uint32_t padded = align_up(buffer_rows * 4 * sizeof(float), DK_UNIFORM_BUF_ALIGNMENT);
     const void *data = batch->vp_consts;
     /* A command list may share earlier immutable uploads in the same arena slice. */
     if (!vertex_constants.valid || vertex_constants.size != size ||
+        vertex_constants.padded != padded ||
         (size && memcmp(vertex_constants.data, data, size))) {
         vertex_constants.address = upload_uniform(data, size, padded);
+        if (profile_render) optimization_stats.saved_uniform_bytes += VP_CONSTANT_BYTES - padded;
+        vertex_constants.padded = padded;
         if (size) memcpy(vertex_constants.data, data, size);
         vertex_constants.size = size;
         vertex_constants.valid = true;
@@ -340,17 +486,26 @@ static void load_shader(FILE *file, DkShader *shader, uint32_t size, uint32_t *a
 
 static FILE *open_library(uint32_t *count)
 {
-    FILE *file = fopen(SHADER_FILE, "rb");
-    if (!file) fail("cannot open " SHADER_FILE, 0);
+    const char *path = usage_shader_library ? USAGE_SHADER_FILE : SHADER_FILE;
+    FILE *file = fopen(path, "rb");
+    if (!file) fail("cannot open deko3d shader library", 0);
     uint32_t header[2];
-    if (fread(header, sizeof header, 1, file) != 1 || header[0] != 0x324b4453 ||
-        !header[1] || header[1] > MAX_PROGRAMS) fail("expected an SDK2 shader library at " SHADER_FILE, 0);
+    const uint32_t magic = usage_shader_library ? 0x31554453 : 0x324b4453;
+    if (fread(header, sizeof header, 1, file) != 1 || header[0] != magic ||
+        !header[1] || header[1] > MAX_PROGRAMS) fail("invalid deko3d shader library", 0);
     *count = header[1];
     return file;
 }
 
 void scrap_deko_check_library(void)
 {
+    FILE *usage = fopen(USAGE_SHADER_FILE, "rb");
+    if (usage) {
+        uint32_t header[2];
+        usage_shader_library = fread(header, sizeof header, 1, usage) == 1
+                            && header[0] == 0x31554453 && header[1] && header[1] <= MAX_PROGRAMS;
+        fclose(usage);
+    }
     uint32_t count;
     fclose(open_library(&count));
 }
@@ -367,6 +522,15 @@ static void load_programs(void)
         if (fread(&p->id, sizeof p->id, 1, file) != 1 ||
             fread(sizes, sizeof sizes, 1, file) != 1 ||
             (i && p->id <= programs[i - 1].id)) fail("invalid shader directory", i);
+        p->inputs = UINT16_MAX;
+        p->const_rows = VP_CONSTANTS;
+        if (usage_shader_library) {
+            uint16_t usage[2];
+            if (fread(usage, sizeof usage, 1, file) != 1 || !usage[1] || usage[1] > VP_CONSTANTS)
+                fail("invalid vertex shader usage", i);
+            p->inputs = usage[0];
+            p->const_rows = usage[1];
+        }
         load_shader(file, &p->vertex, sizes[0], &at);
         load_shader(file, &p->fragment, sizes[1], &at);
     }
@@ -449,6 +613,21 @@ static Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
     fprintf(stderr, "[DEKO3D] missing shader %016" PRIx64 ", surface=%08x mode=%05x\n",
             id, b->surface.color_va, key->shader_program);
     fail("shader is absent from the local library", 0);
+}
+
+static void select_raw_inputs(Nv2aRawBatch *batch)
+{
+    if (!program_count) ready();
+    Nv2aPshKey key;
+    scrap_nv2a_pixel_key(batch->regs, &key);
+    const Program *program = shader_for(batch, &key);
+    batch->backend_program = program;
+    /* Attribute 2 also controls the fixed-function lighting enable. */
+    const uint16_t mask = program->inputs | (batch->xform == 1 ? 4u : 0u);
+    if (profile_render)
+        optimization_stats.omitted_attributes += (uint64_t)batch->vertex_count *
+            __builtin_popcount(batch->attr_present & (uint16_t)~mask);
+    batch->attr_present &= mask;
 }
 
 static void bind_target(const Image *color, const Image *depth)
@@ -578,6 +757,7 @@ static void flip(void)
     if (!last_color && seen_video) return;
     present(last_color, last_color ? last_color->width / last_aa_x : SCREEN_W,
             last_color ? last_color->height / last_aa_y : SCREEN_H);
+    orbit_trace_flip();
     if (last_color && drawn && dump_interval && flips % dump_interval == 0)
         dump_surface(last_color);
     static uint64_t last;
@@ -620,6 +800,7 @@ static void flip(void)
             fprintf(stderr, "[DEKO-NATIVE] %u/%u interleaved draws\n",
                     native_vertex_draws, drawn - last_drawn);
             native_vertex_draws = 0;
+            memset(&optimization_stats, 0, sizeof optimization_stats);
             draw_ticks = acquire_ticks = recording_ticks = 0;
             program_binds = target_binds = interval_count = 0;
             memset(frame_intervals, 0, sizeof frame_intervals);
@@ -948,6 +1129,28 @@ static TextureStage prepare_texture(const Nv2aRawBatch *b, unsigned i, uint32_t 
 
 static void bind_textures(TextureStage *stages, const Image *target, FragmentUniforms *uniforms)
 {
+    bool cacheable = draw_optimizations & DRAW_REUSE_BINDINGS;
+    TextureBindingKey keys[4] = {0};
+    if (cacheable) {
+        for (unsigned i = 0; i < 4; ++i) {
+            const TextureStage *t = &stages[i];
+            if (t->render_target || t->feedback) {
+                cacheable = false;
+                break;
+            }
+            if (t->image)
+                keys[i] = (TextureBindingKey){t->image, t->source.addr_u, t->source.addr_v,
+                                              t->filter, t->source.pitch, t->source.width,
+                                              t->source.height};
+        }
+        if (cacheable && texture_binding.valid && !memcmp(keys, texture_binding.keys, sizeof keys)) {
+            memcpy(uniforms->scale, texture_binding.scale, sizeof uniforms->scale);
+            if (profile_render)
+                optimization_stats.saved_descriptor_bytes += 4 * (sizeof(DkImageDescriptor) + sizeof(DkSamplerDescriptor));
+            return;
+        }
+    }
+    texture_binding.valid = false;
     bool samples_target = false;
     void *images_cpu, *samplers_cpu;
     DkGpuAddr images = upload(4 * sizeof(DkImageDescriptor), DK_IMAGE_DESCRIPTOR_ALIGNMENT, &images_cpu);
@@ -993,6 +1196,11 @@ static void bind_textures(TextureStage *stages, const Image *target, FragmentUni
                     DkInvalidateFlags_Descriptors | (samples_target ? DkInvalidateFlags_Image : 0));
     for (unsigned i = 0; i < 4; ++i)
         if (stages[i].image) dkCmdBufBindTexture(commands, DkStage_Fragment, i + 2, dkMakeTextureHandle(i, i));
+    if (cacheable) {
+        memcpy(texture_binding.keys, keys, sizeof keys);
+        memcpy(texture_binding.scale, uniforms->scale, sizeof texture_binding.scale);
+        texture_binding.valid = true;
+    }
 }
 
 static void upload_texture(const TextureStage *t)
@@ -1009,6 +1217,44 @@ static void upload_texture(const TextureStage *t)
     copy_pixels(t->image, address);
     ++texture_uploads;
     uploaded_bytes += t->bytes;
+}
+
+static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
+                                   const Nv2aNativeVertexStream *stream)
+{
+    struct CopySpan { unsigned source, dest, length; } spans[NV2A_RAW_ATTRS];
+    unsigned count = 0;
+    for (unsigned remaining = stream->attributes; remaining; remaining &= remaining - 1) {
+        unsigned a = __builtin_ctz(remaining);
+        unsigned source = batch->direct[a].ptr - stream->data;
+        unsigned dest = stream->offsets[a];
+        unsigned length = stream->widths[a];
+        if (count && spans[count - 1].source + spans[count - 1].length == source &&
+                     spans[count - 1].dest + spans[count - 1].length == dest) {
+            spans[count - 1].length += length;
+        } else {
+            spans[count++] = (struct CopySpan){source, dest, length};
+        }
+    }
+
+    const uint8_t *row = stream->data;
+    /* Scrapland's short3/BGRA/float2/short2 rows need one two-byte gap.
+     * Constant widths leave the per-row copies inline on ARM64. */
+    if (count == 2 && stream->source_stride == 22 && stream->stride == 24 &&
+        spans[0].source == 0 && spans[0].dest == 0 && spans[0].length == 6 &&
+        spans[1].source == 6 && spans[1].dest == 8 && spans[1].length == 16) {
+        for (uint32_t v = 0; v < batch->vertex_count; ++v, row += 22, dst += 24) {
+            memcpy(dst, row, 6);
+            memcpy(dst + 8, row + 6, 16);
+        }
+        return;
+    }
+    for (uint32_t v = 0; v < batch->vertex_count; ++v) {
+        for (unsigned i = 0; i < count; ++i)
+            memcpy(dst + spans[i].dest, row + spans[i].source, spans[i].length);
+        row += stream->source_stride;
+        dst += stream->stride;
+    }
 }
 
 static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
@@ -1030,7 +1276,10 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
     if (packed_bytes) {
         void *dst;
         DkGpuAddr packed = upload(packed_bytes, 256, &dst);
-        if (b->attr_packed) {
+        if (b->gather_packed) {
+            b->gather_packed(b->first_vertex, b->vertex_count,
+                             b->attr_present & (uint16_t)~b->attr_native, dst);
+        } else if (b->attr_packed) {
             memcpy(dst, b->attrs, packed_bytes);
         } else {
             uint8_t *out = dst;
@@ -1042,10 +1291,18 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
         }
         dkCmdBufBindVtxBuffer(commands, 0, packed, packed_bytes);
     }
-    void *constants;
-    DkGpuAddr fixed = upload(sizeof b->attr_const, 256, &constants);
-    memcpy(constants, b->attr_const, sizeof b->attr_const);
-    dkCmdBufBindVtxBuffer(commands, 1, fixed, sizeof b->attr_const);
+    const bool reuse = draw_optimizations & DRAW_REUSE_BINDINGS;
+    if (!reuse || !current_attributes.valid ||
+        memcmp(current_attributes.values, b->attr_const, sizeof b->attr_const)) {
+        void *constants;
+        current_attributes.gpu = upload(sizeof b->attr_const, 256, &constants);
+        memcpy(constants, b->attr_const, sizeof b->attr_const);
+        if (reuse) memcpy(current_attributes.values, b->attr_const, sizeof b->attr_const);
+        current_attributes.valid = reuse;
+    } else if (profile_render) {
+        optimization_stats.saved_current_bytes += sizeof b->attr_const;
+    }
+    dkCmdBufBindVtxBuffer(commands, 1, current_attributes.gpu, sizeof b->attr_const);
 
     static const DkVtxAttribSize float_sizes[] = {
         0, DkVtxAttribSize_1x32, DkVtxAttribSize_2x32,
@@ -1068,7 +1325,8 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
             unsigned size = b->direct[a].size;
             DkVtxAttribState *attr = &attributes[a];
             attr->bufferId = slot;
-            attr->offset = b->direct[a].ptr - stream->data;
+            attr->offset = stream->source_stride ? stream->offsets[a]
+                                                : b->direct[a].ptr - stream->data;
             switch (b->direct[a].type) {
             case 0:
             case 4:
@@ -1088,27 +1346,62 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
         }
         void *dst;
         DkGpuAddr address = upload(stream->bytes, 256, &dst);
-        memcpy(dst, stream->data, stream->bytes);
+        if (stream->source_stride)
+            copy_repacked_vertices(dst, b, stream);
+        else
+            memcpy(dst, stream->data, stream->bytes);
         dkCmdBufBindVtxBuffer(commands, slot, address, stream->bytes);
     }
     if (profile_render && b->native_stream_count) ++native_vertex_draws;
-    dkCmdBufBindVtxAttribState(commands, attributes, NV2A_RAW_ATTRS);
-    dkCmdBufBindVtxBufferState(commands, buffers, 2 + b->native_stream_count);
+    const unsigned buffer_count = 2 + b->native_stream_count;
+    const size_t size = buffer_count * sizeof buffers[0];
+    if (!reuse || !compact_binding.valid || compact_binding.buffer_count != buffer_count ||
+        memcmp(compact_binding.attributes, attributes, sizeof attributes) ||
+        memcmp(compact_binding.buffers, buffers, size)) {
+        dkCmdBufBindVtxAttribState(commands, attributes, NV2A_RAW_ATTRS);
+        dkCmdBufBindVtxBufferState(commands, buffers, buffer_count);
+        if (reuse) {
+            memcpy(compact_binding.attributes, attributes, sizeof attributes);
+            memcpy(compact_binding.buffers, buffers, size);
+            compact_binding.buffer_count = buffer_count;
+        }
+        compact_binding.valid = reuse;
+    } else if (profile_render) {
+        ++optimization_stats.layout_reuse;
+    }
     bound_layout = false;
+}
+
+static void copy_indices_u16(uint16_t *out, const uint32_t *in, uint32_t count, uint32_t base)
+{
+    const uint32x4_t offset = vdupq_n_u32(base);
+    uint32_t i = 0;
+    for (; count - i >= 8; i += 8) {
+        const uint16x4_t lo = vmovn_u32(vsubq_u32(vld1q_u32(in + i), offset));
+        const uint16x4_t hi = vmovn_u32(vsubq_u32(vld1q_u32(in + i + 4), offset));
+        vst1q_u16(out + i, vcombine_u16(lo, hi));
+    }
+    for (; i < count; ++i)
+        out[i] = (uint16_t)(in[i] - base);
 }
 
 static void draw(const Nv2aRawBatch *b)
 {
     if (!b->vertex_count || !b->index_count) return;
-    uint64_t start = profile_render ? armGetSystemTick() : 0;
+    const bool trace = deko_backend.flags & NV2A_BACKEND_RAW_TRACE;
+    uint64_t start = (profile_render || trace) ? armGetSystemTick() : 0;
     ready();
     const uint32_t *r = b->regs;
     last_clear.format = r[0x208 / 4];
     last_clear.horizontal = r[0x1d98 / 4];
     last_clear.vertical = r[0x1d9c / 4];
-    Nv2aPshKey key;
-    scrap_nv2a_pixel_key(r, &key);
-    Program *program = shader_for(b, &key);
+    const uint32_t shader_program = r[0x1e70 / 4];
+    const Program *program = b->backend_program;
+    if (!program) {
+        Nv2aPshKey key;
+        scrap_nv2a_pixel_key(r, &key);
+        program = shader_for(b, &key);
+    }
     Image *depth;
     Image *color = render_target(&b->surface, b->zeta_va, zmax_of(r[0x208 / 4]), &depth);
     bool compact = compact_vertices && b->attr_present != UINT16_MAX;
@@ -1116,15 +1409,22 @@ static void draw(const Nv2aRawBatch *b)
     unsigned stride = compact ? __builtin_popcount(packed_mask) * 16 : VERTEX_STRIDE;
     uint64_t vertices = (uint64_t)b->vertex_count * stride;
     uint64_t vertex_uploads = vertices + b->native_vertex_bytes;
-    uint64_t indices = (uint64_t)b->index_count * 4;
+    if (profile_render) optimization_stats.vertex_bytes += vertex_uploads;
+    /* The executor has already proven the index span. Leave 0xffff unused. */
+    const bool narrow = (draw_optimizations & DRAW_UINT16) && !nv2a_raw_batch_hook &&
+                        b->vertex_count <= UINT16_MAX;
+    uint64_t indices = (uint64_t)b->index_count * (narrow ? 2 : 4);
     TextureStage stages[4];
+    uint64_t texture_start = trace ? armGetSystemTick() : 0;
     for (unsigned i = 0; i < 4; ++i) {
-        stages[i] = prepare_texture(b, i, (key.shader_program >> (5 * i)) & 31, color);
+        stages[i] = prepare_texture(b, i, (shader_program >> (5 * i)) & 31, color);
         if (stages[i].upload) upload_texture(&stages[i]);
     }
+    uint64_t texture_ticks = trace ? armGetSystemTick() - texture_start : 0;
     reserve(vertex_uploads + indices + 8192);
     uint64_t recording_start = profile_render ? armGetSystemTick() : 0;
-    if (!reuse_state || bound_program != program) {
+    if (bound_program != program || (!reuse_state && !(draw_optimizations & DRAW_REUSE_BINDINGS))) {
+        texture_binding.valid = false;
         const DkShader *shaders[] = {&program->vertex, &program->fragment};
         dkCmdBufBindShaders(commands, DkStageFlag_GraphicsMask, shaders, 2);
         bound_program = program;
@@ -1157,16 +1457,18 @@ static void draw(const Nv2aRawBatch *b)
     uniform(DkStage_Vertex, 0, &vertex, sizeof vertex);
     uniform(DkStage_Fragment, 1, &fragment, sizeof fragment);
     if (b->xform == 2) {
-        bind_vertex_constants(b);
+        bind_vertex_constants(b, program);
     } else {
         float lighting[NV2A_FFP_ROWS][4];
         nv2a_gl_ffp_uniforms(r, b->xform == 1 && r[0x314 / 4] && (b->attr_present & 4), lighting);
         uniform(DkStage_Vertex, 7, lighting, sizeof lighting);
     }
     void *dst;
+    uint64_t vertex_start = trace ? armGetSystemTick() : 0;
     if (compact) {
         bind_compact_vertices(b, (uint32_t)vertices);
     } else {
+        compact_binding.valid = false;
         DkGpuAddr address = upload((uint32_t)vertices, 256, &dst);
         memcpy(dst, b->attrs, (size_t)vertices);
         if (!reuse_state || !bound_layout) {
@@ -1176,13 +1478,18 @@ static void draw(const Nv2aRawBatch *b)
         }
         dkCmdBufBindVtxBuffer(commands, 0, address, (uint32_t)vertices);
     }
+    uint64_t index_start = trace ? armGetSystemTick() : 0;
     DkGpuAddr index_address = upload((uint32_t)indices, 16, &dst);
-    if (b->index_base)
+    if (narrow) {
+        copy_indices_u16(dst, b->indices, b->index_count, b->index_base);
+        if (profile_render) optimization_stats.saved_index_bytes += indices;
+    } else if (b->index_base)
         nv2a_copy_rebased_indices(dst, b->indices, b->index_count, b->index_base,
                                   deko_backend.flags & NV2A_BACKEND_RAW_SIMD);
     else
         memcpy(dst, b->indices, (size_t)indices);
-    dkCmdBufBindIdxBuffer(commands, DkIdxFormat_Uint32, index_address);
+    dkCmdBufBindIdxBuffer(commands, narrow ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32, index_address);
+    uint64_t index_ticks = trace ? armGetSystemTick() - index_start : 0;
     bind_target(color, depth);
     draw_state(b, color, depth);
     static const DkPrimitive topology[] = {
@@ -1198,8 +1505,27 @@ static void draw(const Nv2aRawBatch *b)
         draw_ticks += end - start;
         recording_ticks += end - recording_start;
     }
+    if (trace) {
+        uint64_t end = armGetSystemTick();
+        orbit_trace_draw(b, false, end, texture_ticks, index_start - vertex_start,
+                         index_ticks, end - start, (uint32_t)vertices, (uint32_t)indices);
+    }
     if (!drawn++) fprintf(stderr, "[DEKO3D] first live NV2A draw, surface=%08x mode=%05x indices=%u\n",
-                         b->surface.color_va, key.shader_program, b->index_count);
+                         b->surface.color_va, shader_program, b->index_count);
+}
+
+static void set_draw_optimizations(unsigned mode)
+{
+    draw_optimizations = mode & (DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS |
+                                 DRAW_UINT16 | DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE);
+    deko_backend.flags &= ~(NV2A_BACKEND_RAW_SELECT_INPUTS | NV2A_BACKEND_RAW_FUSED_INDICES |
+                            NV2A_BACKEND_RAW_REPACK_NATIVE);
+    if (draw_optimizations & DRAW_REPACK_NATIVE)
+        deko_backend.flags |= NV2A_BACKEND_RAW_REPACK_NATIVE;
+    if ((draw_optimizations & DRAW_FUSED_INDICES) && (deko_backend.flags & NV2A_BACKEND_RAW_SIMD))
+        deko_backend.flags |= NV2A_BACKEND_RAW_FUSED_INDICES;
+    if (usage_shader_library && (draw_optimizations & DRAW_INPUT_USAGE))
+        deko_backend.flags |= NV2A_BACKEND_RAW_SELECT_INPUTS;
 }
 
 void scrap_deko_install(void)
@@ -1214,15 +1540,26 @@ void scrap_deko_install(void)
     bool native_vertices = compact_vertices && (!native || strcmp(native, "0") != 0);
     const char *indices = getenv("RECOMP_DEKO_DIRECT_INDICES");
     bool direct_indices = !indices || strcmp(indices, "0") != 0;
+    const char *gather = getenv("RECOMP_DEKO_GATHER_IN_UPLOAD");
+    bool gather_in_upload = compact_vertices && (!gather || strcmp(gather, "0") != 0);
     deko_backend = (Nv2aBackend){
         .clear = clear, .flip = flip, .draw_raw = draw,
+        .select_raw_inputs = select_raw_inputs,
+        .trace_culled = orbit_trace_culled,
         .flags = NV2A_BACKEND_RAW_CULL_EARLY
                | (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
                | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0)
                | (vertex_simd ? NV2A_BACKEND_RAW_SIMD : 0)
                | (direct_indices ? NV2A_BACKEND_RAW_ABS_INDICES : 0)
-               | (packed_cmp ? NV2A_BACKEND_RAW_CMP : 0),
+               | (packed_cmp ? NV2A_BACKEND_RAW_CMP : 0)
+               | (gather_in_upload ? NV2A_BACKEND_RAW_GATHER_IN_UPLOAD : 0),
     };
+    const char *trace = getenv("RECOMP_DEKO_ORBIT_TRACE");
+    orbit_trace.enabled = trace && strcmp(trace, "0") != 0;
+    const char *opts = getenv("RECOMP_DEKO_DRAW_OPTIMIZATIONS");
+    set_draw_optimizations(opts ? strtoul(opts, NULL, 0) :
+                           DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE |
+                           (usage_shader_library ? DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS | DRAW_UINT16 : 0));
     nv2a_backend_register(&deko_backend);
     fprintf(stderr, "[BOOT] live NV2A deko3d backend installed\n");
 }

@@ -1,0 +1,79 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -125,6 +125,7 @@
+      * during draw_raw, before the executor can advance or reuse its data. */
+     void (*gather_packed)(uint32_t first, uint32_t count, uint16_t mask, float *out);
+     uint32_t        first_vertex;
++    const void     *backend_program; /* returned by select_raw_inputs for this draw */
+     /* Only for a back end registered with NV2A_BACKEND_RAW_DIRECT: the
+      * attributes in attr_direct are not converted into attrs[] (their
+      * entries hold garbage) but described as the title stored them, for the
+@@ -188,10 +189,14 @@
+     void (*draw_raw)(const Nv2aRawBatch *b);
+     /* NV2A_BACKEND_* bits. */
+     uint32_t flags;
++    /* Packed draws only. May narrow attr_present and cache the selected
++     * program once the transform and register state are available. */
++    void (*select_raw_inputs)(Nv2aRawBatch *batch);
+ } Nv2aBackend;
+ 
+ /* Allocate and fill the packed destination synchronously inside draw_raw. */
+ #define NV2A_BACKEND_RAW_GATHER_IN_UPLOAD 0x80u
++#define NV2A_BACKEND_RAW_SELECT_INPUTS 0x100u
+ 
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3519,6 +3519,22 @@
+         if (s_gpu.attr[a].size && s_gpu.attr[a].stride)
+             present |= (uint16_t)(1u << a);
+     memset(&rb, 0, sizeof rb);
++    rb.prim = s_gpu.prim;
++    rb.vertex_count = nv;
++    rb.attr_present = present;
++    rb.regs = s_reg;
++    rb.vp_program = (const uint32_t (*)[4])s_vp.prog;
++    rb.vp_slots = VP_SLOTS;
++    rb.vp_start = s_vp.prog_start;
++    current_surface(&rb.surface);
++    rb.xform = batch_is_vp() ? 2 : batch_is_ffp() ? 1 : 0;
++    if (!nv2a_raw_batch_hook && s_backend->select_raw_inputs &&
++        (s_backend->flags & NV2A_BACKEND_RAW_PACKED) &&
++        (s_backend->flags & NV2A_BACKEND_RAW_SELECT_INPUTS)) {
++        s_backend->select_raw_inputs(&rb);
++        present &= rb.attr_present;
++        rb.attr_present = present;
++    }
+     rb.attr_packed = present != UINT16_MAX && !nv2a_raw_batch_hook
+                   && (s_backend->flags & NV2A_BACKEND_RAW_PACKED);
+     if (rb.attr_packed && (s_backend->flags & NV2A_BACKEND_RAW_GATHER_IN_UPLOAD)) {
+@@ -3569,26 +3585,17 @@
+         nv2a_copy_rebased_indices(s_raw_idx, s_gpu.idx, s_gpu.idx_count, lo,
+                                   s_backend->flags & NV2A_BACKEND_RAW_SIMD);
+ 
+-    rb.prim = s_gpu.prim;
+-    rb.vertex_count = nv;
+-    rb.attr_present = present;
+     rb.indices = abs_indices ? s_gpu.idx : s_raw_idx;
+     rb.index_base = abs_indices ? lo : 0;
+     rb.index_count = s_gpu.idx_count;
+-    rb.regs = s_reg;
+-    rb.vp_program = (const uint32_t (*)[4])s_vp.prog;
+-    rb.vp_slots = VP_SLOTS;
+     rb.vp_consts = (const float (*)[4])s_vp.c;
+     rb.vp_const_count = VP_CONSTS;
+-    current_surface(&rb.surface);
+     rb.color_va = rb.surface.color_va;
+     rb.zeta_va = s_gpu.rs.zeta_va;
+-    rb.xform = batch_is_vp() ? 2 : batch_is_ffp() ? 1 : 0;
+     memcpy(rb.composite, s_gpu.composite, sizeof rb.composite);
+     memcpy(rb.vp_offset, s_gpu.vp_offset, sizeof rb.vp_offset);
+     rb.aa_sx = s_gpu.aa_sx;
+     rb.aa_sy = s_gpu.aa_sy;
+-    rb.vp_start = s_vp.prog_start;
+     for (i = 0; i < 4; i++) {
+         uint32_t base = (0x1B00u + i * 0x40u) / 4;
+         rb.tex_va[i] = s_reg[base] ? dma_resolve(s_reg[base]) : 0;

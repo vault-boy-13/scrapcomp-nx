@@ -22,7 +22,10 @@ prod.keys
 title.keys
 # Local Codex instructions, skills and their supporting references.
 /AGENTS.md
+/CLAUDE.md
+/CLAUDE.local.md
 /.agents/
+/.claude/
 # Generated sources, captures and builds stay local.
 /build/
 /generated/

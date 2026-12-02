@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -36,7 +37,33 @@ def fragment_shader(source):
     ])
 
 
-def build(caches, output):
+def vertex_usage(source):
+    # This is the converted deko3d GLSL, with the instance base fixed at zero.
+    inputs = re.compile(r'^layout\(location = (\d+)\) in vec4 v\1;$', re.M)
+    declared = sorted(map(int, inputs.findall(source)))
+    if declared != list(range(16)):
+        return 0xffff, 192
+    body = inputs.sub('', source)
+    attributes = {int(i) for i in re.findall(r'\bv([0-9]|1[0-5])\b', body)}
+    mask = sum(1 << slot for slot in attributes)
+    uniform = 'uniform VsC { vec4 c[192]; };'
+    if body.count(uniform) != 1:
+        return mask, 192
+    body = body.replace(uniform, '')
+    # The generated raster snap helper shadows the array name with a vec2.
+    snap_local = ('    vec2 c = f - vec2(greaterThan(f, vec2(0.5)));\n'
+                  '    vec2 d = clamp(vec2(0.0), c - h, c + h - 1.0 / 64.0);\n')
+    body = body.replace(snap_local, '', 1)
+    reads = re.findall(r'\bc\s*\[\s*nv2a_ib\s*\+\s*(\d+)\s*\]', body)
+    if (len(reads) != len(re.findall(r'\bc\b', body))
+            or body.count('nv2a_ib = 0 * 192;') != 1
+            or len(re.findall(r'\bnv2a_ib\b', body)) != len(reads) + 2):
+        return mask, 192
+    end = max(map(int, reads), default=0) + 1
+    return mask, end if end <= 192 else 192
+
+
+def build(caches, output, usage=False):
     caches = [cache.resolve(strict=True) for cache in caches]
     tools = ws.paths()
     env = ws.vs_environment(tools)
@@ -62,7 +89,7 @@ def build(caches, output):
             raise RuntimeError('No shaders in the supplied caches')
         packed = work / output.name
         with packed.open('wb') as result:
-            result.write(struct.pack('<4sI', b'SDK2', len(records)))
+            result.write(struct.pack('<4sI', b'SDU1' if usage else b'SDK2', len(records)))
             for vertex in records:
                 compiled = []
                 for stage in ('vert', 'frag'):
@@ -75,6 +102,8 @@ def build(caches, output):
                                     '-o', str(binary), str(source)], check=True)
                     compiled.append(binary.read_bytes())
                 result.write(struct.pack('<QII', int(vertex.stem, 16), *map(len, compiled)))
+                if usage:
+                    result.write(struct.pack('<HH', *vertex_usage(vertex.read_text(encoding='utf-8'))))
                 for binary in compiled:
                     result.write(binary)
         packed.replace(output)
@@ -85,8 +114,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path, nargs='+')
     parser.add_argument('--output', type=Path, default=ws.ROOT / 'build/switch-game/deko-shaders.bin')
+    parser.add_argument('--usage', action='store_true', help='Include verified vertex usage metadata')
     args = parser.parse_args()
-    build(args.cache, args.output.resolve())
+    if args.usage and args.output.name == 'deko-shaders.bin':
+        parser.error('Write the metadata library to deko-shaders-usage.bin')
+    build(args.cache, args.output.resolve(), args.usage)
 
 
 if __name__ == '__main__':

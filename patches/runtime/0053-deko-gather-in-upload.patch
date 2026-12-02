@@ -1,0 +1,101 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -121,6 +121,10 @@
+     float           vp_offset[4];
+     float           aa_sx, aa_sy;       /* logical -> real pixels */
+     uint32_t        vp_start;           /* first program slot */
++    /* When set, attrs is NULL. Write the non-native packed float4 arrays
++     * during draw_raw, before the executor can advance or reuse its data. */
++    void (*gather_packed)(uint32_t first, uint32_t count, uint16_t mask, float *out);
++    uint32_t        first_vertex;
+     /* Only for a back end registered with NV2A_BACKEND_RAW_DIRECT: the
+      * attributes in attr_direct are not converted into attrs[] (their
+      * entries hold garbage) but described as the title stored them, for the
+@@ -186,6 +190,9 @@
+     uint32_t flags;
+ } Nv2aBackend;
+ 
++/* Allocate and fill the packed destination synchronously inside draw_raw. */
++#define NV2A_BACKEND_RAW_GATHER_IN_UPLOAD 0x80u
++
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+ #define NV2A_BACKEND_RAW_DIRECT 0x1u
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3374,7 +3374,8 @@
+     }
+ }
+ 
+-static void gather_packed_float(uint32_t lo, uint32_t nv, uint16_t present)
++static void gather_packed_float(uint32_t lo, uint32_t nv, uint16_t present,
++                                float *out)
+ {
+     const uint8_t *guest = (const uint8_t *)xbox_GetMemoryOffset();
+     const uint8_t *inline_data = (const uint8_t *)s_gpu.inline_buf;
+@@ -3415,7 +3416,7 @@
+     for (unsigned i = 0; i < count; ++i) {
+         const VertexAttr *attr = stream[i].attr;
+         const uint8_t *p = stream[i].first;
+-        float *dst = s_raw_attrs + i * 4;
++        float *dst = out + i * 4;
+         if (!p) {
+             for (uint32_t v = 0; v < nv; ++v, dst += dst_stride)
+                 if (!fetch_attr(attr, lo + v, dst))
+@@ -3507,18 +3508,12 @@
+         s_gpu.drawn_pitch = s_gpu.pitch;
+         return;
+     }
+-    if (nv > s_raw_cap_v) {
+-        free(s_raw_attrs);
+-        s_raw_cap_v = nv + 1024;
+-        s_raw_attrs = (float *)malloc((size_t)s_raw_cap_v * NV2A_RAW_ATTRS * 4
+-                                      * sizeof(float));
+-    }
+     if (!abs_indices && s_gpu.idx_count > s_raw_cap_i) {
+         free(s_raw_idx);
+         s_raw_cap_i = s_gpu.idx_count + 1024;
+         s_raw_idx = (uint32_t *)malloc((size_t)s_raw_cap_i * sizeof(uint32_t));
+     }
+-    if (!s_raw_attrs || (!abs_indices && !s_raw_idx))
++    if (!abs_indices && !s_raw_idx)
+         return;
+     for (a = 0; a < NV2A_RAW_ATTRS && a < NV_VERTEX_ATTRS; a++)
+         if (s_gpu.attr[a].size && s_gpu.attr[a].stride)
+@@ -3526,10 +3521,25 @@
+     memset(&rb, 0, sizeof rb);
+     rb.attr_packed = present != UINT16_MAX && !nv2a_raw_batch_hook
+                   && (s_backend->flags & NV2A_BACKEND_RAW_PACKED);
++    if (rb.attr_packed && (s_backend->flags & NV2A_BACKEND_RAW_GATHER_IN_UPLOAD)) {
++        rb.gather_packed = gather_packed_float;
++        rb.first_vertex = lo;
++    } else {
++        if (nv > s_raw_cap_v) {
++            free(s_raw_attrs);
++            s_raw_cap_v = nv + 1024;
++            s_raw_attrs = (float *)malloc((size_t)s_raw_cap_v * NV2A_RAW_ATTRS * 4
++                                          * sizeof(float));
++        }
++        if (!s_raw_attrs)
++            return;
++        rb.attrs = s_raw_attrs;
++    }
+     if (rb.attr_packed) {
+         if (s_backend->flags & NV2A_BACKEND_RAW_NATIVE)
+             raw_native_vertices(&rb, present, lo, nv);
+-        gather_packed_float(lo, nv, present & (uint16_t)~rb.attr_native);
++        if (!rb.gather_packed)
++            gather_packed_float(lo, nv, present & (uint16_t)~rb.attr_native, s_raw_attrs);
+     } else if (raw_direct_on()) {
+         direct = raw_direct_attrs(&rb, present, lo, nv);
+     }
+@@ -3562,7 +3572,6 @@
+     rb.prim = s_gpu.prim;
+     rb.vertex_count = nv;
+     rb.attr_present = present;
+-    rb.attrs = s_raw_attrs;
+     rb.indices = abs_indices ? s_gpu.idx : s_raw_idx;
+     rb.index_base = abs_indices ? lo : 0;
+     rb.index_count = s_gpu.idx_count;

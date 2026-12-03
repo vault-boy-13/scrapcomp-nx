@@ -1,0 +1,48 @@
+--- a/dsp/interp/dsp_emu.c.inc
++++ b/dsp/interp/dsp_emu.c.inc
+@@ -8125,17 +8125,17 @@
+     emu_sub_x(dsp, xxxx, d);
+ }
+ 
+-static void emu_tcc(dsp_core_t* dsp)
++static inline void emu_tcc_impl(dsp_core_t *dsp, uint32_t opcode)
+ {
+     uint32_t cc_code, regsrc1, regdest1;
+     uint32_t regsrc2, regdest2;
+     uint32_t val0, val1, val2;
+ 
+-    cc_code = (dsp->cur_inst>>12) & BITMASK(4);
++    cc_code = (opcode>>12) & BITMASK(4);
+ 
+     if (emu_calc_cc(dsp, cc_code)) {
+-        regsrc1 = registers_tcc[(dsp->cur_inst>>3) & BITMASK(4)][0];
+-        regdest1 = registers_tcc[(dsp->cur_inst>>3) & BITMASK(4)][1];
++        regsrc1 = registers_tcc[(opcode>>3) & BITMASK(4)][0];
++        regdest1 = registers_tcc[(opcode>>3) & BITMASK(4)][1];
+ 
+         /* Read S1 */
+         if (regsrc1 == DSP_REG_A) {
+@@ -8167,15 +8167,20 @@
+         }
+ 
+         /* S2,D2 transfer */
+-        if (dsp->cur_inst & (1<<16)) {
+-            regsrc2 = DSP_REG_R0+((dsp->cur_inst>>8) & BITMASK(3));
+-            regdest2 = DSP_REG_R0+(dsp->cur_inst & BITMASK(3));
++        if (opcode & (1<<16)) {
++            regsrc2 = DSP_REG_R0+((opcode>>8) & BITMASK(3));
++            regdest2 = DSP_REG_R0+(opcode & BITMASK(3));
+ 
+             dsp->registers[regdest2] = dsp->registers[regsrc2];
+         }
+     }
+ }
+ 
++static void emu_tcc(dsp_core_t *dsp)
++{
++    emu_tcc_impl(dsp, dsp->cur_inst);
++}
++
+ static void emu_wait(dsp_core_t* dsp)
+ {
+     DPRINTF("Dsp: WAIT instruction\n");

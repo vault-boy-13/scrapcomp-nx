@@ -22,9 +22,11 @@ static void fifo_rw(void *opaque,uint8_t *data,unsigned index,size_t bytes,bool 
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "--replay"))
-        return gp_replay_verify(argv[2]);
+        return gp_replay_verify(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--replay-sequential"))
+        return gp_replay_verify(argv[2], true);
     if (argc != 1) {
-        fprintf(stderr, "Usage: %s [--replay gp-replay.bin]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--replay|--replay-sequential gp-replay.bin]\n", argv[0]);
         return 2;
     }
     const uint32_t program[]={0x08F494,0x100,0x08F496,1,0x08F484,1};

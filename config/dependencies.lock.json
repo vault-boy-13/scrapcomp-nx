@@ -96,7 +96,9 @@
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
     "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",
-    "patches/xemu-dsp/0004-specialize-gp-pm4-fallback.patch": "dfe187fb7d947f371267bc7c1c38afc01a14971cda2c6043d8618c05684df3c4"
+    "patches/xemu-dsp/0004-specialize-gp-pm4-fallback.patch": "dfe187fb7d947f371267bc7c1c38afc01a14971cda2c6043d8618c05684df3c4",
+    "patches/xemu-dsp/0005-specialize-gp-aot-blocks.patch": "b5eb14804f6af174d9626fc008802902290c9be2062ddeab10b66d86e9383ee9",
+    "patches/xemu-dsp/0006-specialize-gp-aot-tcc.patch": "0cf4386fa93649b33c04d26b41d7aed215597eaf9af18f5fc3b7d903ebaa9545"
   },
   "devkit_packages": "devkitA64 r30-1\nlibnx 4.12.0-1\ndeko3d 0.5.0-1\nuam 1.1.0-2\nswitch-mesa 20.1.0-5\nswitch-sdl2 2.28.5-4\nswitch-cmake 1.5.2-1",
   "tool_binaries": {

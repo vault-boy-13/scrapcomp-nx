@@ -10,6 +10,10 @@ typedef struct DSPState {
     uint32_t interrupts;
     bool is_gp;
 } DSPState;
+#ifdef XBOXRECOMP_GP_AOT
+void dsp56k_forget_gp_aot(dsp_core_t *dsp);
+int dsp56k_run_gp_aot(dsp_core_t *dsp, int remaining);
+#endif
 DSPState *dsp_init(void *, dsp_scratch_rw_func, dsp_fifo_rw_func, bool);
 void dsp_destroy(DSPState *);
 void dsp_reset(DSPState *);

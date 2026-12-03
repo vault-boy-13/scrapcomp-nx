@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef GP_REPLAY_PROFILE
+#include <windows.h>
+#endif
+
 #ifdef GP_REPLAY_WITH_JIT
 #include "gp_jit_backend.h"
 
@@ -48,7 +52,10 @@ static bool state_io(FILE *file, DSPState *dsp, bool read)
         if (fread(&saved_cycles, sizeof(saved_cycles), 1, file) != 1)
             return false;
         dsp->save_cycles = saved_cycles;
-        memset(dsp->core.pram_opcache, 0, sizeof(dsp->core.pram_opcache));
+        memset((void *)dsp->core.pram_opcache, 0, sizeof(dsp->core.pram_opcache));
+#ifdef XBOXRECOMP_GP_AOT
+        dsp56k_forget_gp_aot(&dsp->core);
+#endif
     } else if (fwrite(&saved_cycles, sizeof(saved_cycles), 1, file) != 1) {
         return false;
     }
@@ -209,7 +216,7 @@ static void replay_fifo(void *opaque, uint8_t *bytes, unsigned index, size_t siz
     replay_transfer(opaque, true, write, index, bytes, size);
 }
 
-int gp_replay_verify(const char *path)
+int gp_replay_verify(const char *path, bool sequential)
 {
     FILE *file = fopen(path, "rb");
     if (!file) {
@@ -218,7 +225,8 @@ int gp_replay_verify(const char *path)
     }
     ReplayInput *input = calloc(1, sizeof(*input));
     DSPState *expected = calloc(1, sizeof(*expected));
-    if (!input || !expected) {
+    DSPState *next = sequential ? calloc(1, sizeof(*next)) : NULL;
+    if (!input || !expected || (sequential && !next)) {
         fputs("[GP-REPLAY] out of memory\n", stderr);
         exit(EXIT_FAILURE);
     }
@@ -229,6 +237,11 @@ int gp_replay_verify(const char *path)
     unsigned cycle_mismatches = 0, budget_mismatches = 0;
     unsigned state_mismatches = 0, mixbuffer_mismatches = 0;
     uint64_t cycles = 0;
+#ifdef GP_REPLAY_PROFILE
+    LARGE_INTEGER host_frequency;
+    QueryPerformanceFrequency(&host_frequency);
+    uint64_t run_ticks = 0;
+#endif
 #ifdef GP_REPLAY_WITH_JIT
     const char *error = "could not initialize DSP56300";
     GpJit *jit = gp_jit_create(dsp);
@@ -245,12 +258,30 @@ int gp_replay_verify(const char *path)
     for (uint32_t i = 0; i < header[2]; ++i, ++input->frame) {
         uint32_t mode, end;
         error = "invalid input state";
+        DSPState *recorded = i && sequential ? next : dsp;
         if (fread(&mode, sizeof(mode), 1, file) != 1 || mode > 1 ||
-            !state_io(file, dsp, true) || dsp->core.pc >= DSP_PRAM_SIZE)
+            !state_io(file, recorded, true) || recorded->core.pc >= DSP_PRAM_SIZE)
             goto failed;
+        if (recorded != dsp) {
+            /* Match the host writes at the GP boundary. Changes elsewhere
+             * require a fuller recording and must not hide a divergence. */
+            memcpy(dsp->core.mixbuffer, recorded->core.mixbuffer, sizeof(dsp->core.mixbuffer));
+            dsp_start_frame(dsp);
+            dsp_set_halt_requested(dsp, false);
+            dsp_set_cycle_count(dsp, 0);
+            const char *boundary = state_difference(dsp, recorded);
+            if (boundary) {
+                fprintf(stderr, "[GP-REPLAY] unexpected change between blocks in %s\n", boundary);
+                goto failed;
+            }
+        }
         if (i && memcmp(previous_program, dsp->core.pram, sizeof(previous_program)))
             ++program_changes;
         memcpy(previous_program, dsp->core.pram, sizeof(previous_program));
+#ifdef GP_REPLAY_PROFILE
+        LARGE_INTEGER start, end_ticks;
+        QueryPerformanceCounter(&start);
+#endif
 #ifdef GP_REPLAY_WITH_JIT
         if (!gp_jit_run_frame(jit, mode != 0)) {
             error = "JIT GP frame cycle limit reached";
@@ -264,6 +295,10 @@ int gp_replay_verify(const char *path)
                 goto failed;
             }
         } while (mode && !dsp_get_halt_requested(dsp));
+#endif
+#ifdef GP_REPLAY_PROFILE
+        QueryPerformanceCounter(&end_ticks);
+        run_ticks += end_ticks.QuadPart - start.QuadPart;
 #endif
         error = "missing end of transfers or output state";
         if (fread(&end, sizeof(end), 1, file) != 1 || end ||
@@ -309,10 +344,14 @@ int gp_replay_verify(const char *path)
            "\"gp_cycles\":%llu,\"pram_changes_between_frames\":%u,"
            "\"pram_changes_within_frames\":%u,\"cycle_mismatches\":%u,"
            "\"cycle_budget_mismatches\":%u,\"state_mismatches\":%u,"
-           "\"mixbuffer_mismatches\":%u}\n",
+           "\"mixbuffer_mismatches\":%u,\"sequential\":%s",
            header[1], header[2], input->transfers, (unsigned long long)cycles,
            program_changes, program_changes_in_frame, cycle_mismatches, budget_mismatches,
-           state_mismatches, mixbuffer_mismatches);
+           state_mismatches, mixbuffer_mismatches, sequential ? "true" : "false");
+#ifdef GP_REPLAY_PROFILE
+    printf(",\"windows_run_ms\":%.6f", 1000. * run_ticks / host_frequency.QuadPart);
+#endif
+    puts("}");
     error = NULL;
 
 failed:
@@ -324,6 +363,7 @@ failed:
     gp_jit_destroy(jit);
 #endif
     dsp_destroy(dsp);
+    free(next);
     free(expected);
     free(input);
     fclose(file);

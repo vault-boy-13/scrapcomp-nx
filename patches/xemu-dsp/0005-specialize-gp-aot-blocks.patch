@@ -1,0 +1,94 @@
+--- a/dsp/interp/dsp_emu.c.inc
++++ b/dsp/interp/dsp_emu.c.inc
+@@ -5636,7 +5636,7 @@
+ }
+ 
+ static inline __attribute__((always_inline))
+-void emu_pm_5_impl(dsp_core_t *dsp, bool fast)
++void emu_pm_5_impl(dsp_core_t *dsp, bool fast, uint32_t opcode, emu_func_t alu)
+ {
+     uint32_t memspace, numreg, value, xy_addr, retour;
+ /*
+@@ -5652,9 +5652,9 @@
+                         #xxxxxx,D
+ */
+ 
+-    value = (dsp->cur_inst>>8) & BITMASK(6);
+-
+-    if (dsp->cur_inst & (1<<14)) {
++    value = (opcode>>8) & BITMASK(6);
++
++    if (opcode & (1<<14)) {
+         retour = fast ? pm5_calc_ea(dsp, value, &xy_addr)
+                       : emu_calc_ea(dsp, value, &xy_addr);
+     } else {
+@@ -5662,11 +5662,11 @@
+         retour = 0;
+     }
+ 
+-    memspace = (dsp->cur_inst>>19) & 1;
+-    numreg = (dsp->cur_inst>>16) & BITMASK(3);
+-    numreg |= (dsp->cur_inst>>17) & (BITMASK(2)<<3);
+-
+-    if (dsp->cur_inst & (1<<15)) {
++    memspace = (opcode>>19) & 1;
++    numreg = (opcode>>16) & BITMASK(3);
++    numreg |= (opcode>>17) & (BITMASK(2)<<3);
++
++    if (opcode & (1<<15)) {
+         /* Write D */
+         if (retour)
+             value = xy_addr;
+@@ -5688,9 +5688,9 @@
+ 
+ 
+     /* Execute parallel instruction */
+-    opcodes_alu[dsp->cur_inst & BITMASK(8)](dsp);
+-
+-    if (dsp->cur_inst & (1<<15)) {
++    alu(dsp);
++
++    if (opcode & (1<<15)) {
+         /* Write D */
+         if (numreg == DSP_REG_A) {
+             dsp->registers[DSP_REG_A0] = 0x0;
+@@ -5714,12 +5714,14 @@
+ 
+ static void emu_pm_5(dsp_core_t *dsp)
+ {
+-    emu_pm_5_impl(dsp, false);
++    emu_pm_5_impl(dsp, false, dsp->cur_inst,
++                  opcodes_alu[dsp->cur_inst & BITMASK(8)]);
+ }
+ 
+ static void emu_pm_5_gp(dsp_core_t *dsp)
+ {
+-    emu_pm_5_impl(dsp, true);
++    emu_pm_5_impl(dsp, true, dsp->cur_inst,
++                  opcodes_alu[dsp->cur_inst & BITMASK(8)]);
+ }
+ 
+ /* The 0x4 family also encodes ordinary X/Y moves. Use the same GP
+--- a/dsp/interp/dsp_cpu.c
++++ b/dsp/interp/dsp_cpu.c
+@@ -140,6 +140,10 @@
+     opcodes_parmove[5] = opcodes_parmove[6] = opcodes_parmove[7] = handler;
+     selected_gp = gp;
+ }
++
++#ifdef XBOXRECOMP_GP_AOT
++#include "gp_aot_exec.inc"
++#endif
+ 
+ #include "dsp_dis.c.inc"
+ 
+@@ -982,6 +986,9 @@
+         assert(address < DSP_PRAM_SIZE);
+         stl_le_p(&dsp->pram[address], value);
+         dsp->pram_opcache[address] = NULL;
++#ifdef XBOXRECOMP_GP_AOT
++        dsp56k_forget_gp_aot(dsp);
++#endif
+     } else {
+         assert(!"Invalid dsp space in write raw memory");
+     }

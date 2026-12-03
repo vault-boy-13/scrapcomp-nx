@@ -91,6 +91,7 @@
     "patches/runtime/0055-deko-draw-input-selection.patch": "daf00ec5a46f3cda973768d21826d7c1d753a90f88e09ecdd4f6487075455538",
     "patches/runtime/0056-fuse-packed-index-ingestion.patch": "422919394efc01c543cfa347c0c6e1c542076d05e609a8dcdf816a6d495fe54e",
     "patches/runtime/0057-repack-unaligned-native-vertices.patch": "eae40f8832f7f978b0f3f47f0b9a3deb50033f2163479ae2e28cfe63c022f072",
+    "patches/runtime/0058-deko-short3-cull-bounds.patch": "fb7ba0920f1bc620af9a000858448b1d4f2cfffa54b5ca6e6e5d57c014fa7cbc",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34"
   },

@@ -1,0 +1,79 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -207,6 +207,7 @@
+ #define NV2A_BACKEND_RAW_FUSED_INDICES 0x200u
+ #define NV2A_BACKEND_RAW_TRACE 0x400u
+ #define NV2A_BACKEND_RAW_REPACK_NATIVE 0x800u
++#define NV2A_BACKEND_SHORT3_BOUNDS 0x1000u
+ 
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2862,6 +2862,43 @@
+     uint32_t prev_regs[0x2000 / 4];
+ } s_cull = { .on = -1 };
+ 
++#if NV2A_RAW_NEON
++static inline void cull_short3_bounds(const uint8_t *p, uint32_t count, size_t stride,
++                                      float bmin[3], float bmax[3])
++{
++    int16x4_t lo0 = vdup_n_s16(INT16_MAX), lo1 = lo0;
++    int16x4_t hi0 = vdup_n_s16(INT16_MIN), hi1 = hi0;
++    /* The fourth lane is discarded. Every full-width load here has a
++     * following vertex, so it stays within the scanned byte range. */
++    for (; count > 4; count -= 4, p += 4 * stride) {
++        int16x4_t a, b, c, d;
++        memcpy(&a, p, sizeof a);
++        memcpy(&b, p + stride, sizeof b);
++        memcpy(&c, p + 2 * stride, sizeof c);
++        memcpy(&d, p + 3 * stride, sizeof d);
++        lo0 = vmin_s16(lo0, vmin_s16(a, b));
++        hi0 = vmax_s16(hi0, vmax_s16(a, b));
++        lo1 = vmin_s16(lo1, vmin_s16(c, d));
++        hi1 = vmax_s16(hi1, vmax_s16(c, d));
++    }
++    int16x4_t lo = vmin_s16(lo0, lo1), hi = vmax_s16(hi0, hi1);
++    for (; count > 1; --count, p += stride) {
++        int16x4_t v;
++        memcpy(&v, p, sizeof v);
++        lo = vmin_s16(lo, v);
++        hi = vmax_s16(hi, v);
++    }
++    int16x4_t last = vdup_n_s16(0);
++    memcpy(&last, p, 3 * sizeof(int16_t));
++    float32x4_t fmin = vcvtq_f32_s32(vmovl_s16(vmin_s16(lo, last)));
++    float32x4_t fmax = vcvtq_f32_s32(vmovl_s16(vmax_s16(hi, last)));
++    vst1_f32(bmin, vget_low_f32(fmin));
++    vst1_f32(bmax, vget_low_f32(fmax));
++    bmin[2] = vgetq_lane_f32(fmin, 2);
++    bmax[2] = vgetq_lane_f32(fmax, 2);
++}
++#endif
++
+ /* Bounding box of attribute 0 over gathered vertices lo .. lo+nv-1. */
+ static int cull_bbox(uint32_t lo, uint32_t nv, float bmin[3], float bmax[3])
+ {
+@@ -2881,6 +2918,20 @@
+             return 0;
+         base = (const uint8_t *)xbox_GetMemoryOffset() + a->offset;
+     }
++#if NV2A_RAW_NEON
++    if (!s_gpu.inline_active && a->type == 5 && a->size == 3 && nv >= 8 &&
++        s_backend && (s_backend->flags & NV2A_BACKEND_SHORT3_BOUNDS)) {
++        const uint8_t *p = base + (size_t)lo * a->stride;
++        if (a->stride == 22) {
++            cull_short3_bounds(p, nv, 22, bmin, bmax);
++            return 1;
++        }
++        if (a->stride == 26) {
++            cull_short3_bounds(p, nv, 26, bmin, bmax);
++            return 1;
++        }
++    }
++#endif
+     for (c = 0; c < 3; c++) {
+         bmin[c] = INFINITY;
+         bmax[c] = -INFINITY;

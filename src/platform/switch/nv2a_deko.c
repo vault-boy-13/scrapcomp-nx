@@ -105,7 +105,7 @@ static const Program *bound_program;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
 enum { DRAW_INPUT_USAGE = 1, DRAW_REUSE_BINDINGS = 2, DRAW_UINT16 = 4,
-       DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16 };
+       DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16, DRAW_SHORT3_BOUNDS = 32 };
 static unsigned draw_optimizations;
 static bool usage_shader_library;
 static struct {
@@ -1517,9 +1517,12 @@ static void draw(const Nv2aRawBatch *b)
 static void set_draw_optimizations(unsigned mode)
 {
     draw_optimizations = mode & (DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS |
-                                 DRAW_UINT16 | DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE);
+                                 DRAW_UINT16 | DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE |
+                                 DRAW_SHORT3_BOUNDS);
     deko_backend.flags &= ~(NV2A_BACKEND_RAW_SELECT_INPUTS | NV2A_BACKEND_RAW_FUSED_INDICES |
-                            NV2A_BACKEND_RAW_REPACK_NATIVE);
+                            NV2A_BACKEND_RAW_REPACK_NATIVE | NV2A_BACKEND_SHORT3_BOUNDS);
+    if (draw_optimizations & DRAW_SHORT3_BOUNDS)
+        deko_backend.flags |= NV2A_BACKEND_SHORT3_BOUNDS;
     if (draw_optimizations & DRAW_REPACK_NATIVE)
         deko_backend.flags |= NV2A_BACKEND_RAW_REPACK_NATIVE;
     if ((draw_optimizations & DRAW_FUSED_INDICES) && (deko_backend.flags & NV2A_BACKEND_RAW_SIMD))

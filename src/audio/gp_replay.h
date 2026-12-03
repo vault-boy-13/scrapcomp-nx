@@ -8,6 +8,6 @@ void gp_replay_begin(DSPState *dsp, bool realtime);
 void gp_replay_transfer(bool fifo, bool write, uint32_t address,
                         const uint8_t *bytes, size_t size);
 void gp_replay_end(DSPState *dsp);
-int gp_replay_verify(const char *path);
+int gp_replay_verify(const char *path, bool sequential);
 
 #endif

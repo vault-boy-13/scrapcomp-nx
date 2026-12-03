@@ -10,7 +10,7 @@ TARGET=()
 if [[ $# -gt 0 ]]; then
   BUILD=build/switch-game
   CONFIG=(-DSCRAP_BUILD_GAME_SWITCH=ON "-DSCRAP_GENERATED_DIR:STRING=$1"
-    "-DSCRAP_SWITCH_TRACE_XPP=${2:-OFF}")
+    "-DSCRAP_SWITCH_TRACE_XPP=${2:-OFF}" "-DSCRAP_GP_AOT=${SCRAP_GP_AOT:-OFF}")
   TARGET=(--target scrapcomp_switch_nro)
 fi
 rtk proxy cmake -S . -B "$BUILD" -G Ninja \

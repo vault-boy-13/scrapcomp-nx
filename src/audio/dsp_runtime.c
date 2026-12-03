@@ -93,6 +93,9 @@ void dsp_reset(DSPState *dsp)
 {
     dsp56k_reset_cpu(&dsp->core);
     memset((void *)dsp->core.pram_opcache,0,sizeof(dsp->core.pram_opcache));
+#ifdef XBOXRECOMP_GP_AOT
+    dsp56k_forget_gp_aot(&dsp->core);
+#endif
     dsp->save_cycles=0;
 }
 #ifdef __SWITCH__
@@ -105,6 +108,12 @@ void dsp_run(DSPState *dsp, int cycles)
     dsp56k_select_gp_pm5(dsp->core.is_gp);
 #endif
     int remaining = dsp->save_cycles + cycles;
+#ifdef XBOXRECOMP_GP_AOT
+    if (dsp->core.is_gp) {
+        dsp->save_cycles = dsp56k_run_gp_aot(&dsp->core, remaining);
+        return;
+    }
+#endif
     while (remaining > 0) {
         dsp56k_execute_instruction(&dsp->core);
         remaining -= dsp->core.instr_cycle;
@@ -119,6 +128,9 @@ void dsp_bootstrap(DSPState *dsp)
     dsp->dma.scratch_rw(dsp->dma.rw_opaque,(uint8_t *)dsp->core.pram,0,0x800*4,false);
     for(unsigned i=0;i<0x800;i++) dsp->core.pram[i]&=0xFFFFFF;
     memset((void *)dsp->core.pram_opcache,0,sizeof(dsp->core.pram_opcache));
+#ifdef XBOXRECOMP_GP_AOT
+    dsp56k_forget_gp_aot(&dsp->core);
+#endif
     fprintf(stderr,"[DSP] %s bootstrap loaded from guest scratch (PC=%04X)\n",
         dsp->is_gp?"GP":"EP",dsp->core.pc);
 }

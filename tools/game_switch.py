@@ -16,7 +16,7 @@ STEM = 'scrapcomp_switch'
 OUTPUTS = (STEM + '.nro', STEM + '.elf', STEM + '.map')
 
 
-def build_inputs(base):
+def build_inputs(base, gp_aot=False):
     paths = [ROOT / path for path in (
         'CMakeLists.txt', 'cmake/RealDsp.cmake', 'cmake/SwitchGame.cmake',
         'cmake/switch-toolchain.cmake', 'tools/build-switch.sh',
@@ -28,6 +28,8 @@ def build_inputs(base):
     )]
     paths += [SWITCH_DEST / relative for relative in SWITCH_FILES]
     paths += switch_patches()
+    if gp_aot:
+        paths += [SWITCH_DEST / 'gp_aot_blocks.inc', ROOT / 'tools/generate_gp_aot.py']
     paths += [path for subtree in ('src/runtime', 'src/audio', 'src/platform/switch',
                                   'runtime/xboxrecomp/src', 'runtime/xboxrecomp/include')
               for path in (ROOT / subtree).rglob('*') if path.is_file()]
@@ -42,16 +44,18 @@ def build():
     fetch_dsp()
     prepare_switch_interpreter()
     base = prepare('switch')
-    inputs = build_inputs(base)
+    gp_aot = os.environ.get('SCRAP_GP_AOT') == 'ON'
+    inputs = build_inputs(base, gp_aot)
     dkp = ws.paths()['dkp'].resolve()
     env = os.environ.copy()
     env['DEVKITPRO'] = dkp.as_posix()
+    env['SCRAP_GP_AOT'] = 'ON' if gp_aot else 'OFF'
     trace_xpp = env.get('SCRAP_SWITCH_TRACE_XPP') == '1'
     bash = dkp / 'msys2/usr/bin/bash.exe'
     ws.run([bash, '--noprofile', '--norc', ROOT / 'tools/build-switch.sh',
             base.relative_to(ROOT).as_posix(), 'ON' if trace_xpp else 'OFF'],
            name='switch-game-build', env=env)
-    if build_inputs(base) != inputs:
+    if build_inputs(base, gp_aot) != inputs:
         raise RuntimeError('Switch inputs changed during compilation; rebuild')
     outputs = {name: ws.digest(BUILD / name) for name in OUTPUTS}
     build_id = outputs[STEM + '.nro']
@@ -61,7 +65,7 @@ def build():
         'created_utc': datetime.now(timezone.utc).isoformat(),
         'xbe_sha256': ws.IMAGE['sha256'],
         'settings': {'nv2a_backends': ['deko3d', 'OpenGL'], 'default_nv2a_backend': 'deko3d',
-                     'trace_xpp': trace_xpp},
+                     'trace_xpp': trace_xpp, 'gp_aot': gp_aot},
         'inputs': inputs,
         'outputs': outputs,
         'devkitpro': dkp.as_posix(),
@@ -82,7 +86,7 @@ def build():
 def stage_emulator():
     base = ROOT / 'generated' / ws.IMAGE['sha256'][:16]
     manifest = json.loads((BUILD / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['inputs'] != build_inputs(base):
+    if manifest['inputs'] != build_inputs(base, manifest['settings'].get('gp_aot', False)):
         raise RuntimeError('Switch build inputs changed; run build-game-switch')
     archive = ROOT / manifest['artifact_directory']
     if any(ws.digest(archive / name) != manifest['outputs'][name] for name in OUTPUTS):

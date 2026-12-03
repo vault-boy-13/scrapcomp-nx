@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "8b00bc169ce78c5ecd79a94c0a3bb53bc800e4fee787e189de187a14ef9ee6f9",
+      "tree_sha256": "a42ed5c193d4b3aa59188447f5c5f67ca76d6c99fe90d68e38b1da16031363ff",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -92,8 +92,11 @@
     "patches/runtime/0056-fuse-packed-index-ingestion.patch": "422919394efc01c543cfa347c0c6e1c542076d05e609a8dcdf816a6d495fe54e",
     "patches/runtime/0057-repack-unaligned-native-vertices.patch": "eae40f8832f7f978b0f3f47f0b9a3deb50033f2163479ae2e28cfe63c022f072",
     "patches/runtime/0058-deko-short3-cull-bounds.patch": "fb7ba0920f1bc620af9a000858448b1d4f2cfffa54b5ca6e6e5d57c014fa7cbc",
+    "patches/runtime/0059-wait-on-flip-retire-event.patch": "2cef8d11f39a6b98a2d47626b9f7f56d799dffc3e9ec0cd649ecf643ae1947bb",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
-    "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34"
+    "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
+    "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",
+    "patches/xemu-dsp/0004-specialize-gp-pm4-fallback.patch": "dfe187fb7d947f371267bc7c1c38afc01a14971cda2c6043d8618c05684df3c4"
   },
   "devkit_packages": "devkitA64 r30-1\nlibnx 4.12.0-1\ndeko3d 0.5.0-1\nuam 1.1.0-2\nswitch-mesa 20.1.0-5\nswitch-sdl2 2.28.5-4\nswitch-cmake 1.5.2-1",
   "tool_binaries": {

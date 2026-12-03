@@ -1,0 +1,29 @@
+--- a/dsp/interp/dsp_emu.c.inc
++++ b/dsp/interp/dsp_emu.c.inc
+@@ -5722,6 +5722,16 @@
+     emu_pm_5_impl(dsp, true);
+ }
+ 
++/* The 0x4 family also encodes ordinary X/Y moves. Use the same GP
++ * specialization as families 0x5..0x7 when that encoding reaches PM5. */
++static void emu_pm_4_gp(dsp_core_t *dsp)
++{
++    if ((dsp->cur_inst & 0xf40000) == 0x400000)
++        emu_pm_4x(dsp);
++    else
++        emu_pm_5_gp(dsp);
++}
++
+ static void emu_pm_8(dsp_core_t* dsp)
+ {
+     uint32_t ea1, ea2;
+--- a/dsp/interp/dsp_cpu.c
++++ b/dsp/interp/dsp_cpu.c
+@@ -136,6 +136,7 @@
+     if (gp == selected_gp)
+         return;
+     emu_func_t handler = gp ? emu_pm_5_gp : emu_pm_5;
++    opcodes_parmove[4] = gp ? emu_pm_4_gp : emu_pm_4;
+     opcodes_parmove[5] = opcodes_parmove[6] = opcodes_parmove[7] = handler;
+     selected_gp = gp;
+ }

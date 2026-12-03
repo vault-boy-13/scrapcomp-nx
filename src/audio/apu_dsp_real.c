@@ -22,6 +22,9 @@
 #include "apu_state.h"
 #include "fpconv.h"
 #include "debug.h"
+#ifdef XBOXRECOMP_GP_REPLAY
+#include "gp_replay.h"
+#endif
 /* Standalone adaptation of xemu 711b416840c2a528cb989621b6456a72bd02d768.
  * Physical DMA uses the pinned runtime contiguous-memory resolver. */
 
@@ -192,6 +195,9 @@ static void gp_scratch_rw(void *opaque, uint8_t *ptr, uint32_t addr, size_t len,
     // fprintf(stderr, "GP %s scratch 0x%x bytes (0x%x words) at %x (0x%x words)\n", dir ? "writing to" : "reading from", len, len/4, addr, addr/4);
     scatter_gather_rw(d, d->regs[NV_PAPU_GPSADDR], d->regs[NV_PAPU_GPSMAXSGE],
                       ptr, addr, len, dir);
+#ifdef XBOXRECOMP_GP_REPLAY
+    gp_replay_transfer(false, dir, addr, ptr, len);
+#endif
     capture_dsp_dma(true, dir, addr, ptr, len);
     if (dir && len == 128 && addr >= 0x8000 && addr < 0x8800 &&
         observed_gp_runs < 20 && getenv("RECOMP_DSP_CAPTURE"))
@@ -298,6 +304,9 @@ static void gp_fifo_rw(void *opaque, uint8_t *ptr, unsigned int index,
         d->regs[NV_PAPU_GPFADDR], d->regs[NV_PAPU_GPFMAXSGE],
         ptr, base, end, cur, len, dir);
 
+#ifdef XBOXRECOMP_GP_REPLAY
+    gp_replay_transfer(true, dir, index, ptr, len);
+#endif
     SET_MASK(d->regs[cur_reg], NV_PAPU_GPOFCUR0_VALUE, cur);
 }
 
@@ -456,12 +465,18 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
         dsp_start_frame(d->gp.dsp);
         dsp_set_halt_requested(d->gp.dsp, false);
         dsp_set_cycle_count(d->gp.dsp, 0);
+#ifdef XBOXRECOMP_GP_REPLAY
+        gp_replay_begin(d->gp.dsp, d->gp.realtime);
+#endif
         do {
             dsp_run(d->gp.dsp, 1000);
             if(dsp_get_cycle_count(d->gp.dsp)>1000000) {
                 fprintf(stderr,"[DSP] GP frame cycle limit PC=%04X\n",d->gp.dsp->core.pc); abort();
             }
         } while (!dsp_get_halt_requested(d->gp.dsp) && d->gp.realtime);
+#ifdef XBOXRECOMP_GP_REPLAY
+        gp_replay_end(d->gp.dsp);
+#endif
         g_dbg.gp.cycles = dsp_get_cycle_count(d->gp.dsp);
         ++observed_gp_runs;
 

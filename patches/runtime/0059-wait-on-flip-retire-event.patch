@@ -1,0 +1,82 @@
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -4352,14 +4352,34 @@
+  * millisecond, so a missed signal costs a millisecond, not a hang. */
+ static HANDLE s_driver_event;
+ 
++static HANDLE nv2a_auto_reset_event(HANDLE volatile *slot)
++{
++    HANDLE event = InterlockedCompareExchangePointer((PVOID volatile *)slot, NULL, NULL);
++    if (!event) {
++        HANDLE created = CreateEventA(NULL, FALSE, FALSE, NULL);
++        if (!created)
++            return NULL;
++        HANDLE previous = InterlockedCompareExchangePointer((PVOID volatile *)slot, created, NULL);
++        if (previous)
++            CloseHandle(created);
++        event = previous ? previous : created;
++    }
++    return event;
++}
++
+ static HANDLE driver_event(void)
+ {
+-    if (!s_driver_event) {
+-        HANDLE e = CreateEventA(NULL, FALSE, FALSE, NULL);
+-        if (InterlockedCompareExchangePointer((PVOID volatile *)&s_driver_event, e, NULL))
+-            CloseHandle(e);
+-    }
+-    return s_driver_event;
++    return nv2a_auto_reset_event(&s_driver_event);
++}
++
++static HANDLE flip_retire_event(void)
++{
++#ifdef __SWITCH__
++    static HANDLE event;
++    return nv2a_auto_reset_event(&event);
++#else
++    return driver_event();
++#endif
+ }
+ 
+ void nv2a_pb_trap_lock(void)
+@@ -4443,7 +4463,7 @@
+     InterlockedExchange(&s_flip_hooked, 1);
+     if (n) {
+         InterlockedExchangeAdd(&s_flip_retired, (LONG)n);
+-        SetEvent(driver_event());
++        SetEvent(flip_retire_event());
+     }
+ }
+ 
+@@ -4779,7 +4799,8 @@
+                 flip_apply_retired();
+                 if (s_gpu.flip_read != s_gpu.flip_write)
+                     break;
+-                if (GetTickCount64() > give_up) {
++                ULONGLONG now = GetTickCount64();
++                if (now > give_up) {
+                     static unsigned timeouts;
+                     if (timeouts++ < 8)
+                         fprintf(stderr, "  [PB] FLIP_STALL: no flip retired in 250 ms "
+@@ -4796,7 +4817,19 @@
+                                     : s_gpu.flip_read + 1;
+                     break;
+                 }
++#ifdef __SWITCH__
++                /* This event is sticky until the executor consumes it. A
++                 * retire arriving between the counter check and the wait
++                 * therefore still wakes us. Recheck the counter and indices
++                 * after every wake; the event alone does not release a stall. */
++                HANDLE event = flip_retire_event();
++                if (event)
++                    WaitForSingleObject(event, (DWORD)(give_up - now + 1));
++                else
++                    Sleep(1);
++#else
+                 WaitForSingleObject(driver_event(), 1);
++#endif
+             }
+         } else {
+             /* The stall ends when the buffer being read is the one just

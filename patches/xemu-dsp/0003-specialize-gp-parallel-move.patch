@@ -1,0 +1,133 @@
+--- a/dsp/interp/dsp_cpu.c
++++ b/dsp/interp/dsp_cpu.c
+@@ -127,6 +127,19 @@
+ };
+ 
+ #include "dsp_emu.c.inc"
++
++/* GP and EP execute serially on the APU worker. Select their PM5 handler
++ * between runs so the instruction dispatcher keeps a single table lookup. */
++void dsp56k_select_gp_pm5(bool gp)
++{
++    static bool selected_gp;
++    if (gp == selected_gp)
++        return;
++    emu_func_t handler = gp ? emu_pm_5_gp : emu_pm_5;
++    opcodes_parmove[5] = opcodes_parmove[6] = opcodes_parmove[7] = handler;
++    selected_gp = gp;
++}
++
+ #include "dsp_dis.c.inc"
+ 
+ typedef bool (*match_func_t)(uint32_t op);
+--- a/dsp/interp/dsp_emu.c.inc
++++ b/dsp/interp/dsp_emu.c.inc
+@@ -5596,7 +5596,47 @@
+     }
+ }
+ 
+-static void emu_pm_5(dsp_core_t* dsp)
++static inline int pm5_calc_ea(dsp_core_t *dsp, uint32_t ea_mode, uint32_t *address)
++{
++    unsigned mode = (ea_mode >> 3) & 7;
++    unsigned reg = ea_mode & 7;
++    if (mode == 4) {
++        *address = dsp->registers[DSP_REG_R0 + reg];
++        return 0;
++    }
++    if (mode >= 4 || (uint16_t)dsp->registers[DSP_REG_M0 + reg] != 0xffff)
++        return emu_calc_ea(dsp, ea_mode, address);
++
++    uint32_t modifier = mode < 2 ? dsp->registers[DSP_REG_N0 + reg] : 1;
++    if (!(mode & 1))
++        modifier = 0u - modifier;
++    *address = dsp->registers[DSP_REG_R0 + reg];
++    dsp->registers[DSP_REG_R0 + reg] = (*address + modifier) & 0xffff;
++    return 0;
++}
++
++static inline uint32_t pm5_read(dsp_core_t *dsp, uint32_t space, uint32_t address)
++{
++    if (space == DSP_SPACE_X && address < 0xc00)
++        return dsp->xram[address];
++    return dsp56k_read_memory(dsp, space, address);
++}
++
++static inline void pm5_read_accu(dsp_core_t *dsp, unsigned numreg, uint32_t *value)
++{
++    unsigned reg = numreg & 1;
++    uint32_t a1 = dsp->registers[DSP_REG_A1 + reg] & 0xffffff;
++    uint32_t extension = (a1 & 0x800000) ? 0xff : 0;
++    if (!(dsp->registers[DSP_REG_SR] & (3u << DSP_SR_S0)) &&
++        dsp->registers[DSP_REG_A2 + reg] == extension) {
++        *value = a1;
++    } else {
++        emu_pm_read_accu24(dsp, numreg, value);
++    }
++}
++
++static inline __attribute__((always_inline))
++void emu_pm_5_impl(dsp_core_t *dsp, bool fast)
+ {
+     uint32_t memspace, numreg, value, xy_addr, retour;
+ /*
+@@ -5615,7 +5655,8 @@
+     value = (dsp->cur_inst>>8) & BITMASK(6);
+ 
+     if (dsp->cur_inst & (1<<14)) {
+-        retour = emu_calc_ea(dsp, value, &xy_addr);
++        retour = fast ? pm5_calc_ea(dsp, value, &xy_addr)
++                      : emu_calc_ea(dsp, value, &xy_addr);
+     } else {
+         xy_addr = value;
+         retour = 0;
+@@ -5630,14 +5671,19 @@
+         if (retour)
+             value = xy_addr;
+         else
+-            value = dsp56k_read_memory(dsp, memspace, xy_addr);
++            value = fast ? pm5_read(dsp, memspace, xy_addr)
++                         : dsp56k_read_memory(dsp, memspace, xy_addr);
+     }
+     else {
+         /* Read S */
+-        if ((numreg==DSP_REG_A) || (numreg==DSP_REG_B))
+-            emu_pm_read_accu24(dsp, numreg, &value);
+-        else
++        if ((numreg==DSP_REG_A) || (numreg==DSP_REG_B)) {
++            if (fast)
++                pm5_read_accu(dsp, numreg, &value);
++            else
++                emu_pm_read_accu24(dsp, numreg, &value);
++        } else {
+             value = dsp->registers[numreg];
++        }
+     }
+ 
+ 
+@@ -5664,6 +5710,16 @@
+         /* Read S */
+         dsp56k_write_memory(dsp, memspace, xy_addr, value);
+     }
++}
++
++static void emu_pm_5(dsp_core_t *dsp)
++{
++    emu_pm_5_impl(dsp, false);
++}
++
++static void emu_pm_5_gp(dsp_core_t *dsp)
++{
++    emu_pm_5_impl(dsp, true);
+ }
+ 
+ static void emu_pm_8(dsp_core_t* dsp)
+@@ -5777,7 +5833,7 @@
+     }
+ }
+ 
+-static const emu_func_t opcodes_parmove[16] = {
++static emu_func_t opcodes_parmove[16] = {
+     emu_pm_0, emu_pm_1, emu_pm_2, emu_pm_3, emu_pm_4, emu_pm_5, emu_pm_5, emu_pm_5,
+     emu_pm_8, emu_pm_8, emu_pm_8, emu_pm_8, emu_pm_8, emu_pm_8, emu_pm_8, emu_pm_8
+ };

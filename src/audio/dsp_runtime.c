@@ -95,8 +95,15 @@ void dsp_reset(DSPState *dsp)
     memset((void *)dsp->core.pram_opcache,0,sizeof(dsp->core.pram_opcache));
     dsp->save_cycles=0;
 }
+#ifdef __SWITCH__
+void dsp56k_select_gp_pm5(bool gp);
+#endif
+
 void dsp_run(DSPState *dsp, int cycles)
 {
+#ifdef __SWITCH__
+    dsp56k_select_gp_pm5(dsp->core.is_gp);
+#endif
     int remaining = dsp->save_cycles + cycles;
     while (remaining > 0) {
         dsp56k_execute_instruction(&dsp->core);

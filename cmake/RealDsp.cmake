@@ -32,7 +32,10 @@ if(NINTENDO_SWITCH AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
         TARGET_DIRECTORY xbox_apu APPEND PROPERTY COMPILE_OPTIONS -O3 -flto)
 endif()
 if(NOT NINTENDO_SWITCH)
+    target_sources(xbox_apu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/gp_replay.c")
+    target_compile_definitions(xbox_apu PRIVATE XBOXRECOMP_GP_REPLAY=1)
     add_executable(host_dsp_probe "${CMAKE_CURRENT_SOURCE_DIR}/probes/host_dsp.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/gp_replay.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/dsp_runtime.c"
         "${DSP_DEPS}/interp/dsp_cpu.c" "${DSP_DEPS}/dsp_dma.c")
     target_include_directories(host_dsp_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/audio"

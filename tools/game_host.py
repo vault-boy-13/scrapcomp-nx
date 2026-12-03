@@ -27,6 +27,7 @@ def build_inputs(base):
     files = [ROOT / 'CMakeLists.txt', ROOT / 'config/dependencies.lock.json',
              ROOT / 'cmake/RealDsp.cmake', ROOT / 'config/xemu-dsp.lock.json',
              ROOT / 'config/sdl2.lock.json', ROOT / 'probes/host_sampler.c',
+             ROOT / 'probes/host_dsp.c',
              base / 'codegen-manifest.json', base / 'host-strict/unresolved.c',
              base / 'host-strict/scrap_image.h',
              *sorted(p for p in (ROOT / 'src').rglob('*') if p.suffix in ('.c', '.h'))]
@@ -144,7 +145,8 @@ def build():
     ws.run([tools['cmake'], '--build', BUILD, '--target', 'host_numeric_probe', '--parallel', '1'],
            name='game-host-numeric-build', env=env)
     ws.run([BUILD / 'host_numeric_probe.exe'], name='game-host-numeric', env=env)
-    ws.run([tools['cmake'], '--build', BUILD, '--target', 'scrapcomp_host', 'host_sampler', '--parallel', '1', '--', '-k', '0'],
+    ws.run([tools['cmake'], '--build', BUILD, '--target', 'scrapcomp_host', 'host_sampler',
+            'host_dsp_probe', '--parallel', '1', '--', '-k', '0'],
            name='game-host-build', env=env)
     # A localized MSVC prefix mismatch can produce successful builds with no
     # header edges. Do not certify an incremental artifact in that state.
@@ -161,13 +163,14 @@ def build():
         'pdb_sha256': ws.digest(BUILD / 'scrapcomp_host.pdb'),
         'sdl2_dll_sha256': ws.digest(BUILD / 'SDL2.dll'),
         'sampler_executable_sha256': ws.digest(BUILD / 'host_sampler.exe'),
+        'dsp_probe_sha256': ws.digest(BUILD / 'host_dsp_probe.exe'),
     })
 
 
 def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=60, pvideo_smoke=False,
         profile=False, audio_capture=None, gpu_sync='deferred', apu_trace=False, voice_capture=None, renderdoc_at=None,
         apu_ring_stats=False, gpu_state_at=None, watch_address=None, quiet_gpu=False, dsp_capture=None,
-        audio_stream=None, dsp_dma_period=None):
+        audio_stream=None, dsp_dma_period=None, gp_replay=None, expect_orbit=False):
     base = prepare()
     executable = BUILD / 'scrapcomp_host.exe'
     if not executable.exists():
@@ -179,6 +182,9 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         raise RuntimeError('Game host symbols differ from matching build')
     if built.get('sdl2_dll_sha256') != ws.digest(BUILD / 'SDL2.dll'):
         raise RuntimeError('Native SDL2 DLL differs from matching build')
+    probe = BUILD / 'host_dsp_probe.exe'
+    if gp_replay and built.get('dsp_probe_sha256') != ws.digest(probe):
+        raise RuntimeError('Native DSP replay probe differs from matching build')
     sampler = BUILD / 'host_sampler.exe'
     if sample_at and built.get('sampler_executable_sha256') != ws.digest(sampler):
         raise RuntimeError('Native sampler differs from matching build')
@@ -216,6 +222,8 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         env['RECOMP_DSP_CAPTURE'] = dsp_capture
     if dsp_dma_period:
         env['RECOMP_DSP_DMA_PERIOD'] = str(dsp_dma_period)
+    if gp_replay:
+        env['RECOMP_GP_REPLAY'] = gp_replay
     if apu_trace:
         env['RECOMP_APU_TRACE'] = '1'
     if apu_ring_stats:
@@ -241,6 +249,8 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         command.append('--pvideo-smoke')
         env['RECOMP_GL_DUMP'] = 'frame,1'
     timed_out = False
+    stopped_after_capture = False
+    gp_capture = destination / 'gp-replay.bin'
     sample_status = None
     launch = {
         'scope': 'Launch identity; completion and exit status are not yet established',
@@ -260,8 +270,14 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
                                    creationflags=subprocess.CREATE_NO_WINDOW)
         launch['process_id'] = process.pid
         ws.write_json(destination / 'launch-manifest.json', launch)
+        if gp_replay:
+            while process.poll() is None and not gp_capture.is_file() and time.monotonic() - started < seconds:
+                time.sleep(0.25)
+            if process.poll() is None and gp_capture.is_file():
+                stopped_after_capture = True
+                process.terminate()
         try:
-            status = process.wait(timeout=sample_at or seconds)
+            status = process.wait(timeout=max(0, (sample_at or seconds) - (time.monotonic() - started)))
         except subprocess.TimeoutExpired:
             if sample_at:
                 with (destination / 'threads.log').open('wb') as threads:
@@ -289,6 +305,30 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         status = 84
     changed_inputs = sorted(name for name in inputs_before.keys() | inputs_after.keys()
                             if inputs_before.get(name) != inputs_after.get(name))
+    lines = (destination / 'host.log').read_text(encoding='utf-8', errors='replace').splitlines()
+    gp_verification = None
+    if gp_replay:
+        gp_verification = {'verified': False, 'error': 'capture did not complete'}
+        if gp_capture.is_file():
+            verified = subprocess.run([str(probe), '--replay', str(gp_capture)], capture_output=True,
+                                      text=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+            gp_verification = {
+                'verified': verified.returncode == 0,
+                'capture_sha256': ws.digest(gp_capture),
+                'probe_sha256': built['dsp_probe_sha256'],
+            }
+            if verified.returncode:
+                gp_verification['error'] = verified.stderr.strip()
+            else:
+                gp_verification.update(json.loads(verified.stdout))
+        if expect_orbit:
+            complete = next((i for i, line in enumerate(lines) if '[GP-REPLAY] capture complete' in line),
+                            len(lines))
+            gp_verification['orbit_level_loaded'] = any('\\Levels\\Orbit\\AI\\' in line
+                                                         for line in lines[:complete])
+            if not gp_verification['orbit_level_loaded'] and gp_verification['verified']:
+                gp_verification.update(verified=False, error='capture lacks Orbit level-load evidence')
+        ws.write_json(destination / 'gp-replay-report.json', gp_verification)
     ws.write_json(destination / 'input-inventory-after.json', inputs_after)
     report = {
         'scope': ('Synthetic PVIDEO YUY2 scanout; XBE mapped but not executed' if pvideo_smoke else
@@ -299,6 +339,8 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         'codegen_manifest_sha256': ws.digest(base / 'codegen-manifest.json'),
         'strict_manifest_sha256': ws.digest(base / 'host-strict/manifest.json'),
         'exit_code': status, 'exit_code_hex': f'0x{status & 0xFFFFFFFF:08X}', 'timed_out': timed_out,
+        'stopped_after_gp_capture': stopped_after_capture,
+        'gp_replay': gp_verification,
         'process_id': process.pid, 'native_sample_exit_code': sample_status,
         'gpu_synchronization': gpu_sync,
         'original_input_file_count': len(inputs_before),
@@ -310,17 +352,23 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
     }
     ws.write_json(destination / 'manifest.json', report)
     print(json.dumps(report, indent=2))
-    lines = (destination / 'host.log').read_text(encoding='utf-8', errors='replace').splitlines()
-    events = [line for line in lines if any(marker in line for marker in
-              ['[BOOT]', '[STOP]', '[FAULT]', '[UNIMPL]', '[GL]', '[FRAME]', 'WARNING', 'PsCreate', 'Python'])]
+    markers = (['[GP-REPLAY]', '[STOP]', '[FAULT]', '[UNIMPL]'] if gp_replay else
+               ['[BOOT]', '[STOP]', '[FAULT]', '[UNIMPL]', '[GL]', '[FRAME]', 'WARNING', 'PsCreate', 'Python'])
+    events = [line for line in lines if any(marker in line for marker in markers)]
     print('\n'.join(events[-60:]))
     print(f'Run evidence: {destination}')
+    if gp_replay and not changed_inputs:
+        if not gp_verification['verified']:
+            return 85
+        if stopped_after_capture:
+            return 0
     return 86 if changed_inputs else (124 if timed_out else (status if 0 <= status <= 255 else 1))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['prepare', 'build', 'run', 'graphics-smoke', 'pvideo-smoke'])
+    parser.add_argument('command', choices=['prepare', 'build', 'run', 'graphics-smoke',
+                                            'pvideo-smoke', 'gp-replay-orbit'])
     parser.add_argument('--seconds', type=int, default=15)
     parser.add_argument('--sample-at', type=int, default=0, help='Capture native thread stacks after this many seconds')
     parser.add_argument('--pad-script', help='Guest USB pad sequence, e.g. 8000:start:200,12000:a:200')
@@ -341,7 +389,23 @@ if __name__ == '__main__':
     parser.add_argument('--audio-stream', type=int, help='Stream complete input/output PCM from startup, bounded to 1..900 sample seconds')
     parser.add_argument('--dsp-capture', help='Capture aligned DSP stages: active_start_seconds,duration_seconds (1..10); affects timing')
     parser.add_argument('--dsp-dma-period', type=int, help='Capture 32 APU frames of actual DMA every 5..300 active seconds, for at most 900 seconds')
+    parser.add_argument('--gp-replay', help='Capture and replay GP: active_start_seconds,frames (1..256), then stop')
     args = parser.parse_args()
+    expect_orbit = args.command == 'gp-replay-orbit'
+    if expect_orbit:
+        route = json.loads((ROOT / 'config/scrapland/host-stability.json').read_text())['run']
+        args.command = 'run'
+        args.seconds = 260
+        args.pad_script = route['pad_script']
+        args.dump_every = route['dump_every']
+        args.quiet_gpu = True
+        args.gp_replay = args.gp_replay or '215,128'
+    if args.gp_replay:
+        if args.command != 'run' or args.sample_at or not re.fullmatch(r'\d{1,3},\d{1,3}', args.gp_replay):
+            parser.error('--gp-replay requires run without --sample-at and start_seconds,frames')
+        start, frames = map(int, args.gp_replay.split(','))
+        if not 0 <= start <= 600 or not 1 <= frames <= 256:
+            parser.error('--gp-replay requires start 0..600 and frames 1..256')
     if not 3 <= args.seconds <= 900:
         parser.error('--seconds must be between 3 and 900')
     if args.sample_at < 0 or args.sample_at >= args.seconds - 2:
@@ -383,6 +447,8 @@ if __name__ == '__main__':
                                   profile=args.profile, audio_capture=args.audio_capture, gpu_sync=args.gpu_sync,
                                   dsp_capture=args.dsp_capture,
                                   dsp_dma_period=args.dsp_dma_period,
+                                  gp_replay=args.gp_replay,
+                                  expect_orbit=expect_orbit,
                                   audio_stream=args.audio_stream,
                                  apu_trace=args.apu_trace,
                                  apu_ring_stats=args.apu_ring_stats,

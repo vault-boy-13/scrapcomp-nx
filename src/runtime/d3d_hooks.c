@@ -13,6 +13,13 @@ extern void sub_002AAFA0_gen(void);
 extern void sub_002B0630_gen(void);
 extern void sub_002B0BA0_gen(void);
 extern void sub_0030EDC7_gen(void);
+extern void sub_0030E8B1_gen(void);
+extern void sub_00311A16_gen(void);
+#ifdef SCRAP_SWITCH_NATIVE_XMV
+#include <stdbool.h>
+extern bool scrap_xmv_native_decode(uint32_t player, uint32_t source, uint32_t size);
+extern void scrap_xmv_native_close(uint32_t player);
+#endif
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void nv2a_pb_flip_retired(unsigned count);
 extern void nv2a_pb_trap_lock(void), nv2a_pb_trap_unlock(void), nv2a_pb_trap_taken(void);
@@ -119,4 +126,26 @@ void sub_0030EDC7(void)
                     MEM32(decoder+0x14C) ? MEM32(MEM32(decoder+0x14C)+i*4) : 0);
         }
     }
+}
+
+/* The single XDK frame caller has already set the timestamp and cursor.
+ * Its next instructions replace EAX and update the cursor and frame count. */
+void sub_00311A16(void)
+{
+#ifdef SCRAP_SWITCH_NATIVE_XMV
+    if (MEM32(g_esp) == 0x0030F0D6u && MEM32(g_esp + 4) == g_esi &&
+        scrap_xmv_native_decode(g_esi, g_edi, g_edx)) {
+        g_esp += 8; /* return address and ret 4 */
+        return;
+    }
+#endif
+    sub_00311A16_gen();
+}
+
+void sub_0030E8B1(void)
+{
+#ifdef SCRAP_SWITCH_NATIVE_XMV
+    scrap_xmv_native_close(MEM32(g_esp + 4));
+#endif
+    sub_0030E8B1_gen();
 }

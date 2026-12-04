@@ -15,6 +15,11 @@ def block_operation(word, dispatch):
     if word & 0xff0f87 == 0x020000:
         return f'emu_tcc_impl(dsp, 0x{word:06x})', None, 2
     if word & 0xffff00 == 0x200000:
+        mac = re.fullmatch(r'(macr?)_p_([xy][01])_([xy][01])_([ab])', dispatch.removeprefix('emu_'))
+        if mac:
+            op, lhs, rhs, acc = mac.groups()
+            return (f'gp_aot_mac_positive(dsp, DSP_REG_{lhs.upper()}, DSP_REG_{rhs.upper()}, '
+                    f'{ord(acc) - ord("a")}, {"true" if op == "macr" else "false"}, {dispatch})', None, 2)
         # These ALU handlers preserve LF and cannot branch, write P,
         # access a peripheral, or raise a DSP interrupt.
         if dispatch.startswith(('emu_add_', 'emu_mpy_', 'emu_mac_', 'emu_macr_', 'emu_clr_')):

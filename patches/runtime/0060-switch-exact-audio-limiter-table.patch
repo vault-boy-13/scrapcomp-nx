@@ -1,0 +1,69 @@
+--- a/src/apu/apu_xaudio2.c
++++ b/src/apu/apu_xaudio2.c
+@@ -22,12 +22,40 @@
+ 
+ void xa2_set_observer(Xa2Observer observer) { s_observer = observer; }
+ 
++static inline int16_t limited_sample(int16_t input, float volume)
++{
++    const float ceiling = 16384.0f;
++    return (int16_t)(ceiling * tanhf((float)input * volume / ceiling));
++}
++
++#ifdef __SWITCH__
++/* The input alphabet is signed 16-bit. Evaluate the exact limiter once
++ * before the device opens, while the audio thread cannot use the table. */
++static int16_t g_limiter_table[UINT16_MAX + 1u];
++static float g_limiter_table_gain = -1.0f;
++
++static void prepare_limiter_table(void)
++{
++    const float gain = g_xa2_volume;
++    if (gain == g_limiter_table_gain) return;
++    for (int value = INT16_MIN; value <= INT16_MAX; ++value)
++        g_limiter_table[(uint16_t)value] = limited_sample((int16_t)value, gain);
++    g_limiter_table_gain = gain;
++}
++#endif
++
+ void apu_output_safety(const int16_t *in, int16_t *out, int n)
+ {
+-    const float ceiling = 16384.0f;
+-    int i;
+-    for (i = 0; i < n; i++)
+-        out[i] = (int16_t)(ceiling * tanhf((float)in[i] * g_xa2_volume / ceiling));
++    const float gain = g_xa2_volume;
++#ifdef __SWITCH__
++    if (gain == g_limiter_table_gain) {
++        for (int i = 0; i < n; ++i)
++            out[i] = g_limiter_table[(uint16_t)in[i]];
++        return;
++    }
++#endif
++    for (int i = 0; i < n; ++i)
++        out[i] = limited_sample(in[i], gain);
+ }
+ 
+ void xa2_set_master_volume(float v)
+@@ -375,9 +403,18 @@
+     e = getenv("RECOMP_AUDIO_BLOCKS");
+     if (e && atoi(e) >= 2 && atoi(e) <= 64) g_sdla_target = atoi(e);
+     e = getenv("RECOMP_AUDIO_VOLUME");
+-    if (e) xa2_set_master_volume((float)atoi(e) / 100.0f);
+-
+-#ifdef __SWITCH__
++    if (e) {
++        char *end;
++        long percent = strtol(e, &end, 10);
++        if (end != e && !*end && percent >= 0 && percent <= 100)
++            xa2_set_master_volume((float)percent / 100.0f);
++        else
++            fprintf(stderr, "[AUDIO] ignoring invalid RECOMP_AUDIO_VOLUME\n");
++    }
++
++#ifdef __SWITCH__
++    prepare_limiter_table();
++    fprintf(stderr, "[AUDIO] master gain %.0f%%, output limiter -6 dBFS\n", 100.0f * g_xa2_volume);
+     if (g_sdla_target >= AUDOUT_SLOTS) g_sdla_target = AUDOUT_SLOTS - 1;
+     g_audout_error_logged = false;
+     if (!open_audout()) return 0;

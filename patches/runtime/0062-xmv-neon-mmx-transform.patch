@@ -1,0 +1,59 @@
+diff --git a/templates/runtime/recomp_types.h b/templates/runtime/recomp_types.h
+--- a/templates/runtime/recomp_types.h
++++ b/templates/runtime/recomp_types.h
+@@ -1373,12 +1373,35 @@
+ RECOMP_MMX_BINOP(MMX_PCMPGTW, 4, w, (int16_t)(a.w[i] > b.w[i] ? -1 : 0))
+ RECOMP_MMX_BINOP(MMX_PCMPGTD, 2, d, (int32_t)(a.d[i] > b.d[i] ? -1 : 0))
+ 
++#if defined(RECOMP_XMV_NEON) && defined(__aarch64__)
++#include <arm_neon.h>
++
++static inline uint64x1_t recomp_mmx_neon_bits(RecompMmx value)
++{
++    return vcreate_u64(value.q);
++}
++
++static inline RecompMmx recomp_mmx_neon_result(uint64x1_t value)
++{
++    RecompMmx result;
++    result.q = vget_lane_u64(value, 0);
++    return result;
++}
++#endif
++
+ /* pmaddwd: multiply signed words, add adjacent pairs into dwords. */
+ static inline RecompMmx MMX_PMADDWD(RecompMmx a, RecompMmx b) {
++#if defined(RECOMP_XMV_NEON) && defined(__aarch64__)
++    int32x4_t products = vmull_s16(vreinterpret_s16_u64(recomp_mmx_neon_bits(a)),
++                                   vreinterpret_s16_u64(recomp_mmx_neon_bits(b)));
++    int32x2_t pairs = vpadd_s32(vget_low_s32(products), vget_high_s32(products));
++    return recomp_mmx_neon_result(vreinterpret_u64_s32(pairs));
++#else
+     RecompMmx r;
+-    r.d[0] = (int32_t)a.w[0] * b.w[0] + (int32_t)a.w[1] * b.w[1];
+-    r.d[1] = (int32_t)a.w[2] * b.w[2] + (int32_t)a.w[3] * b.w[3];
+-    return r;
++    r.ud[0] = (uint32_t)((int32_t)a.w[0] * b.w[0]) + (uint32_t)((int32_t)a.w[1] * b.w[1]);
++    r.ud[1] = (uint32_t)((int32_t)a.w[2] * b.w[2]) + (uint32_t)((int32_t)a.w[3] * b.w[3]);
++    return r;
++#endif
+ }
+ 
+ /* -- bitwise ---------------------------------------------------- */
+@@ -1462,10 +1485,16 @@
+     return r;
+ }
+ static inline RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b) {
++#if defined(RECOMP_XMV_NEON) && defined(__aarch64__)
++    int32x4_t lanes = vcombine_s32(vreinterpret_s32_u64(recomp_mmx_neon_bits(a)),
++                                    vreinterpret_s32_u64(recomp_mmx_neon_bits(b)));
++    return recomp_mmx_neon_result(vreinterpret_u64_s16(vqmovn_s32(lanes)));
++#else
+     RecompMmx r; int i;
+     for (i = 0; i < 2; i++) r.w[i]     = recomp_sat_i16(a.d[i]);
+     for (i = 0; i < 2; i++) r.w[i + 2] = recomp_sat_i16(b.d[i]);
+     return r;
++#endif
+ }
+ 
+ /* -- word insert / extract / shuffle ----------------------------- */

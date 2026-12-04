@@ -34,6 +34,18 @@ add_executable(scrapcomp_switch
     ${SCRAP_SWITCH_GAME_SOURCES})
 set_property(SOURCE ${SCRAP_SWITCH_GAME_SOURCES} APPEND PROPERTY
     COMPILE_OPTIONS -fno-strict-aliasing -fwrapv -ffp-contract=off)
+set(SCRAP_XMV_MMX_SOURCE_COUNT 0)
+foreach(source IN LISTS SCRAP_SWITCH_GAME_SOURCES)
+    file(STRINGS "${source}" SCRAP_XMV_TRANSFORM
+        LIMIT_COUNT 1 REGEX "^void sub_00311A81\\(void\\)")
+    if(SCRAP_XMV_TRANSFORM)
+        set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_DEFINITIONS RECOMP_XMV_NEON)
+        math(EXPR SCRAP_XMV_MMX_SOURCE_COUNT "${SCRAP_XMV_MMX_SOURCE_COUNT} + 1")
+    endif()
+endforeach()
+if(NOT SCRAP_XMV_MMX_SOURCE_COUNT EQUAL 1)
+    message(FATAL_ERROR "Expected exactly one generated XMV MMX transform translation unit")
+endif()
 option(SCRAP_SWITCH_TRACE_XPP "Trace the Scrapland USB completion and error paths" OFF)
 if(SCRAP_SWITCH_TRACE_XPP)
     set_property(SOURCE "${SCRAP_SWITCH_C}/recomp_0083.c" "${SCRAP_SWITCH_C}/recomp_0084.c"
@@ -47,6 +59,17 @@ target_include_directories(scrapcomp_switch PRIVATE
 set_property(SOURCE src/platform/switch/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${XR}/src/apu")
 target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map")
 target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau deko3dd nx m)
+option(SCRAP_SWITCH_NATIVE_XMV "Use the native WMV2 codec for Scrapland XMV playback" OFF)
+if(SCRAP_SWITCH_NATIVE_XMV)
+    execute_process(COMMAND cygpath -u "$ENV{DEVKITPRO}"
+        OUTPUT_VARIABLE SCRAP_XMV_DKP OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    target_sources(scrapcomp_switch PRIVATE src/platform/switch/xmv_native.c)
+    set_property(SOURCE src/runtime/d3d_hooks.c APPEND PROPERTY
+        COMPILE_DEFINITIONS SCRAP_SWITCH_NATIVE_XMV=1)
+    set_property(SOURCE src/platform/switch/xmv_native.c APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${SCRAP_XMV_DKP}/portlibs/switch/include")
+    target_link_libraries(scrapcomp_switch PRIVATE avcodec swresample avutil dav1d bz2 z nx m)
+endif()
 nx_generate_nacp(OUTPUT "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp"
     NAME "Scrapland (Xbox recomp)" AUTHOR "scrapcomp-nx contributors" VERSION "0.1.0")
 nx_create_nro(scrapcomp_switch NACP "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp")

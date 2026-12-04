@@ -1,6 +1,5 @@
 #include <stdalign.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <switch.h>
 
 #include "recomp_types.h"
@@ -73,9 +72,12 @@ static void print_guest_registers(void)
 
 static _Noreturn void stop_at(const char *reason, uint32_t va, int status)
 {
-    fprintf(stderr, "[STOP] %s guest_va=0x%08X\n", reason, va);
+    fprintf(stderr, "[STOP] %s guest_va=0x%08X status=%d\n", reason, va, status);
     print_guest_registers();
-    exit(status);
+    fflush(stderr);
+    /* A strict stop may be reached on any guest thread. End the whole
+     * process before libnx tears down HID under the live OHCI worker. */
+    svcExitProcess();
 }
 
 recomp_func_t recomp_lookup_manual(uint32_t va)

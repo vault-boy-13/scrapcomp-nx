@@ -69,6 +69,46 @@ static inline int gp_aot_finish(dsp_core_t *dsp, int remaining, uint32_t last,
     return remaining - (int)cycles;
 }
 
+static inline void gp_aot_mac_positive(dsp_core_t *dsp, unsigned lhs, unsigned rhs,
+                                       unsigned acc, bool round, emu_func_t fallback)
+{
+    uint32_t hi = dsp->registers[DSP_REG_A2 + acc];
+    uint32_t mid = dsp->registers[DSP_REG_A1 + acc];
+    uint32_t low = dsp->registers[DSP_REG_A0 + acc];
+    if (hi > 0xff || (mid | low) > 0xffffff) {
+        fallback(dsp);
+        return;
+    }
+
+    /* Keep the native product packed through the add. The interpreter sets
+     * V/L before rounding, and E/U/N/Z from the final accumulator. */
+    const uint64_t mask56 = UINT64_C(0x00ffffffffffffff);
+    const int32_t sign = 1 << 23;
+    int32_t a = (int32_t)((dsp->registers[lhs] & 0xffffff) ^ sign) - sign;
+    int32_t b = (int32_t)((dsp->registers[rhs] & 0xffffff) ^ sign) - sign;
+    uint64_t product = (uint64_t)((int64_t)a * b * 2) & mask56;
+    uint64_t old = ((uint64_t)hi << 48) | ((uint64_t)mid << 24) | low;
+    uint64_t sum = (old + product) & mask56;
+    bool overflow = ((sum ^ old) & (sum ^ product)) >> 55;
+    if (round && !(dsp->registers[DSP_REG_SR] & (3u << DSP_SR_S0))) {
+        sum += UINT64_C(1) << 23;
+        if (!(sum & 0xffffff))
+            sum &= ~(UINT64_C(1) << 24);
+        sum &= ~UINT64_C(0xffffff);
+    }
+    uint32_t dest[3] = { (uint32_t)(sum >> 48) & 0xff, (uint32_t)(sum >> 24) & 0xffffff,
+                         (uint32_t)sum & 0xffffff };
+    if (round && (dsp->registers[DSP_REG_SR] & (3u << DSP_SR_S0)))
+        dsp_rnd56(dsp, dest);
+    dsp->registers[DSP_REG_A2 + acc] = dest[0];
+    dsp->registers[DSP_REG_A1 + acc] = dest[1];
+    dsp->registers[DSP_REG_A0 + acc] = dest[2];
+    emu_ccr_update_e_u_n_z(dsp, dest[0], dest[1], dest[2]);
+    dsp->registers[DSP_REG_SR] &= BITMASK(16) - (1u << DSP_SR_V);
+    if (overflow)
+        dsp->registers[DSP_REG_SR] |= (1u << DSP_SR_L) | (1u << DSP_SR_V);
+}
+
 #include "gp_aot_blocks.inc"
 #endif
 

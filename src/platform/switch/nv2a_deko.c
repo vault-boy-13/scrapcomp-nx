@@ -1,5 +1,6 @@
 /* Live NV2A renderer. Shader binaries are compiled locally from NVPC records. */
 #include "nv2a_deko.h"
+#include "nv2a_deko_cache.h"
 #include "../../runtime/nv2a_deko_shader.h"
 #include "gl_lighting.h"
 #include "nv2a_backend.h"
@@ -80,6 +81,13 @@ static struct {
 static const DkVtxBufferState vertex_buffer = {VERTEX_STRIDE, 0};
 static DkFence pending[IN_FLIGHT];
 static bool in_flight[IN_FLIGHT];
+static unsigned geometry_used[IN_FLIGHT];
+static DkMemBlock geometry_memory;
+static DkGpuAddr geometry_gpu;
+static GeometryCache geometry;
+static struct {
+    uint64_t bound_hits, vertex_hits, vertex_bytes;
+} geometry_stats;
 static unsigned slice;
 static uint32_t cursor, recorded;
 static Image scanout[2], video;
@@ -105,7 +113,9 @@ static const Program *bound_program;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
 enum { DRAW_INPUT_USAGE = 1, DRAW_REUSE_BINDINGS = 2, DRAW_UINT16 = 4,
-       DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16, DRAW_SHORT3_BOUNDS = 32 };
+       DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16, DRAW_SHORT3_BOUNDS = 32,
+       DRAW_GPU_CLIP_SHORT3 = 128, DRAW_CACHE_BOUNDS = 256,
+       DRAW_RESIDENT_VERTICES = 512 };
 static unsigned draw_optimizations;
 static bool usage_shader_library;
 static struct {
@@ -312,6 +322,7 @@ static void wait_slice(unsigned i)
         fail("queue fence failed", i);
     wait_ticks += armGetSystemTick() - before;
     in_flight[i] = false;
+    geometry_used[i] = 0;
 }
 
 static void submit(void)
@@ -320,6 +331,15 @@ static void submit(void)
     if (compact_vertices && cursor &&
         dkMemBlockFlushCpuCache(arena, slice * ARENA_BYTES, cursor) != DkResult_Success)
         fail("upload cache flush failed", cursor);
+    for (unsigned remaining = geometry_used[slice]; remaining; remaining &= remaining - 1) {
+        unsigned i = __builtin_ctz(remaining);
+        GeometryBank *bank = &geometry.banks[i];
+        uint32_t size = bank->used - bank->flushed;
+        if (size && dkMemBlockFlushCpuCache(geometry_memory, i * GEOMETRY_BANK_BYTES +
+                                          bank->flushed, size) != DkResult_Success)
+            fail("geometry cache flush failed", i);
+        bank->flushed = bank->used;
+    }
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(commands));
     dkQueueSignalFence(queue, &pending[slice], false);
     dkQueueFlush(queue);
@@ -711,6 +731,14 @@ int scrap_deko_video(const uint32_t *pixels, uint32_t w, uint32_t h, uint32_t lo
     return 1;
 }
 
+int scrap_deko_video_repeat(uint32_t w, uint32_t h, uint32_t logical_w, uint32_t logical_h)
+{
+    if (!video.memory || video.width != w || video.height != h || !logical_w || !logical_h)
+        fail("invalid PVIDEO repeat", w);
+    present(&video, logical_w, logical_h);
+    return 1;
+}
+
 static void dump_surface(const Image *image)
 {
     static DkMemBlock readback;
@@ -799,6 +827,12 @@ static void flip(void)
             }
             fprintf(stderr, "[DEKO-NATIVE] %u/%u interleaved draws\n",
                     native_vertex_draws, drawn - last_drawn);
+            if (draw_optimizations & (DRAW_CACHE_BOUNDS | DRAW_RESIDENT_VERTICES))
+                fprintf(stderr, "[DEKO-GEOMETRY] bounds=%" PRIu64 " vertices=%" PRIu64
+                                " retained_bytes=%" PRIu64 "\n",
+                        geometry_stats.bound_hits, geometry_stats.vertex_hits,
+                        geometry_stats.vertex_bytes);
+            memset(&geometry_stats, 0, sizeof geometry_stats);
             native_vertex_draws = 0;
             memset(&optimization_stats, 0, sizeof optimization_stats);
             draw_ticks = acquire_ticks = recording_ticks = 0;
@@ -1220,7 +1254,7 @@ static void upload_texture(const TextureStage *t)
 }
 
 static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
-                                   const Nv2aNativeVertexStream *stream)
+                                   const Nv2aNativeVertexStream *stream, const uint8_t *row)
 {
     struct CopySpan { unsigned source, dest, length; } spans[NV2A_RAW_ATTRS];
     unsigned count = 0;
@@ -1237,7 +1271,6 @@ static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
         }
     }
 
-    const uint8_t *row = stream->data;
     /* Scrapland's short3/BGRA/float2/short2 rows need one two-byte gap.
      * Constant widths leave the per-row copies inline on ARM64. */
     if (count == 2 && stream->source_stride == 22 && stream->stride == 24 &&
@@ -1255,6 +1288,94 @@ static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
         row += stream->source_stride;
         dst += stream->stride;
     }
+}
+
+static GeometryEntry *snapshot_geometry(const GeometryKey *key, unsigned *bank, bool *hit)
+{
+    if (!geometry_memory) {
+        if (!device) return NULL;
+        DkMemBlockMaker maker;
+        dkMemBlockMakerDefaults(&maker, device, GEOMETRY_BANKS * GEOMETRY_BANK_BYTES);
+        maker.flags = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached;
+        geometry_memory = dkMemBlockCreate(&maker);
+        if (!geometry_memory) return NULL;
+        geometry.bytes = dkMemBlockGetCpuAddr(geometry_memory);
+        geometry_gpu = dkMemBlockGetGpuAddr(geometry_memory);
+    }
+    unsigned live = 0;
+    for (unsigned i = 0; i < IN_FLIGHT; ++i)
+        live |= geometry_used[i];
+    return geometry_snapshot(&geometry, key, live, bank, hit);
+}
+
+static void cached_short3_bounds(const uint8_t *source, uint32_t vertices, uint32_t stride,
+                                 float minimum[3], float maximum[3],
+                                 void (*compute)(const uint8_t *, uint32_t, uint32_t, float *, float *))
+{
+    size_t bytes = (size_t)(vertices - 1) * stride + 6;
+    if (bytes <= GEOMETRY_MAX_SOURCE && !nv2a_raw_batch_hook) {
+        GeometryKey key = {.source = source, .bytes = bytes, .vertices = vertices, .stride = stride};
+        unsigned bank;
+        bool hit;
+        GeometryEntry *entry = snapshot_geometry(&key, &bank, &hit);
+        if (entry) {
+            if (!hit)
+                compute(geometry.bytes + entry->snapshot, vertices, stride,
+                        entry->minimum, entry->maximum);
+            else if (profile_render)
+                ++geometry_stats.bound_hits;
+            memcpy(minimum, entry->minimum, sizeof entry->minimum);
+            memcpy(maximum, entry->maximum, sizeof entry->maximum);
+            return;
+        }
+    }
+    compute(source, vertices, stride, minimum, maximum);
+}
+
+static DkGpuAddr upload_native_vertices(const Nv2aRawBatch *batch, const Nv2aNativeVertexStream *stream)
+{
+    if ((draw_optimizations & DRAW_RESIDENT_VERTICES) && !nv2a_raw_batch_hook &&
+        stream->bytes >= GEOMETRY_MIN_UPLOAD && stream->bytes <= GEOMETRY_MAX_SOURCE) {
+        GeometryKey key = {.source = stream->data, .bytes = stream->bytes, .upload_bytes = stream->bytes};
+        if (stream->source_stride) {
+            key.vertices = batch->vertex_count;
+            key.stride = stream->source_stride;
+            unsigned end = 0;
+            for (unsigned remaining = stream->attributes; remaining; remaining &= remaining - 1) {
+                unsigned a = __builtin_ctz(remaining);
+                unsigned src = batch->direct[a].ptr - stream->data;
+                unsigned width = stream->widths[a];
+                key.spans[a][0] = src;
+                key.spans[a][1] = stream->offsets[a];
+                key.spans[a][2] = width;
+                if (src + width > end) end = src + width;
+            }
+            key.bytes = (key.vertices - 1) * key.stride + end;
+        }
+        if (key.bytes <= GEOMETRY_MAX_SOURCE) {
+            unsigned bank;
+            bool hit;
+            GeometryEntry *entry = snapshot_geometry(&key, &bank, &hit);
+            if (entry) {
+                if (!hit && stream->source_stride)
+                    copy_repacked_vertices(geometry.bytes + entry->upload, batch, stream,
+                                           geometry.bytes + entry->snapshot);
+                if (hit && profile_render) {
+                    ++geometry_stats.vertex_hits;
+                    geometry_stats.vertex_bytes += stream->bytes;
+                }
+                geometry_used[slice] |= 1u << bank;
+                return geometry_gpu + entry->upload;
+            }
+        }
+    }
+    void *dst;
+    DkGpuAddr address = upload(stream->bytes, 256, &dst);
+    if (stream->source_stride)
+        copy_repacked_vertices(dst, batch, stream, stream->data);
+    else
+        memcpy(dst, stream->data, stream->bytes);
+    return address;
 }
 
 static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
@@ -1344,12 +1465,7 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
                 break;
             }
         }
-        void *dst;
-        DkGpuAddr address = upload(stream->bytes, 256, &dst);
-        if (stream->source_stride)
-            copy_repacked_vertices(dst, b, stream);
-        else
-            memcpy(dst, stream->data, stream->bytes);
+        DkGpuAddr address = upload_native_vertices(b, stream);
         dkCmdBufBindVtxBuffer(commands, slot, address, stream->bytes);
     }
     if (profile_render && b->native_stream_count) ++native_vertex_draws;
@@ -1518,9 +1634,14 @@ static void set_draw_optimizations(unsigned mode)
 {
     draw_optimizations = mode & (DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS |
                                  DRAW_UINT16 | DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE |
-                                 DRAW_SHORT3_BOUNDS);
+                                 DRAW_SHORT3_BOUNDS | DRAW_GPU_CLIP_SHORT3 |
+                                 DRAW_CACHE_BOUNDS | DRAW_RESIDENT_VERTICES);
+    deko_backend.short3_bounds = draw_optimizations & DRAW_CACHE_BOUNDS ? cached_short3_bounds : NULL;
     deko_backend.flags &= ~(NV2A_BACKEND_RAW_SELECT_INPUTS | NV2A_BACKEND_RAW_FUSED_INDICES |
-                            NV2A_BACKEND_RAW_REPACK_NATIVE | NV2A_BACKEND_SHORT3_BOUNDS);
+                            NV2A_BACKEND_RAW_REPACK_NATIVE | NV2A_BACKEND_SHORT3_BOUNDS |
+                            NV2A_BACKEND_GPU_CLIP_SHORT3);
+    if (draw_optimizations & DRAW_GPU_CLIP_SHORT3)
+        deko_backend.flags |= NV2A_BACKEND_GPU_CLIP_SHORT3;
     if (draw_optimizations & DRAW_SHORT3_BOUNDS)
         deko_backend.flags |= NV2A_BACKEND_SHORT3_BOUNDS;
     if (draw_optimizations & DRAW_REPACK_NATIVE)

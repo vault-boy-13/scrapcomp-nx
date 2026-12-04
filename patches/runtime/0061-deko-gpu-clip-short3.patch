@@ -1,0 +1,33 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -208,6 +208,8 @@
+ #define NV2A_BACKEND_RAW_TRACE 0x400u
+ #define NV2A_BACKEND_RAW_REPACK_NATIVE 0x800u
+ #define NV2A_BACKEND_SHORT3_BOUNDS 0x1000u
++/* Use GPU clipping for selected large S32K short3 position streams. */
++#define NV2A_BACKEND_GPU_CLIP_SHORT3 0x2000u
+ 
+ /* draw_raw takes attributes in their stored format (Nv2aRawBatch.attr_direct).
+  * RECOMP_GL_DIRECT=0 turns it off at run time. */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3219,6 +3219,17 @@
+         cull_report();
+     }
+     if (!s_cull.on && !s_cull.stats)
++        return 0;
++
++    /* These large array draws usually survive the CPU bounds scan.
++     * Let the backend clip them as part of normal rasterization. */
++    const VertexAttr *position = &s_gpu.attr[0];
++    if ((s_backend->flags & NV2A_BACKEND_GPU_CLIP_SHORT3) &&
++        !s_cull.stats && !s_cull.check && !nv2a_raw_batch_hook &&
++        !s_gpu.inline_active &&
++        s_gpu.prim >= 5 && s_gpu.prim <= 10 && nv >= 512 &&
++        position->type == 5 && position->size == 3 &&
++        (position->stride == 22 || position->stride == 26))
+         return 0;
+     {
+         struct timespec t0, t1;

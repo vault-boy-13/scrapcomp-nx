@@ -51,12 +51,19 @@ def build():
     env['DEVKITPRO'] = dkp.as_posix()
     env['SCRAP_GP_AOT'] = 'ON' if gp_aot else 'OFF'
     trace_xpp = env.get('SCRAP_SWITCH_TRACE_XPP') == '1'
+    native_xmv = env.get('SCRAP_SWITCH_NATIVE_XMV') == 'ON'
+    env['SCRAP_SWITCH_NATIVE_XMV'] = 'ON' if native_xmv else 'OFF'
+    portlibs = dkp / 'portlibs/switch/lib'
+    codec_archives = ('avcodec', 'swresample', 'avutil', 'dav1d', 'bz2', 'z') if native_xmv else ()
+    codec_inputs = {name: ws.digest(portlibs / f'lib{name}.a') for name in codec_archives}
     bash = dkp / 'msys2/usr/bin/bash.exe'
     ws.run([bash, '--noprofile', '--norc', ROOT / 'tools/build-switch.sh',
             base.relative_to(ROOT).as_posix(), 'ON' if trace_xpp else 'OFF'],
            name='switch-game-build', env=env)
     if build_inputs(base, gp_aot) != inputs:
         raise RuntimeError('Switch inputs changed during compilation; rebuild')
+    if any(ws.digest(portlibs / f'lib{name}.a') != digest for name, digest in codec_inputs.items()):
+        raise RuntimeError('Native WMV2 libraries changed during compilation; rebuild')
     outputs = {name: ws.digest(BUILD / name) for name in OUTPUTS}
     build_id = outputs[STEM + '.nro']
     archive = ROOT / 'artifacts' / 'switch-game' / build_id / outputs[STEM + '.elf']
@@ -65,7 +72,8 @@ def build():
         'created_utc': datetime.now(timezone.utc).isoformat(),
         'xbe_sha256': ws.IMAGE['sha256'],
         'settings': {'nv2a_backends': ['deko3d', 'OpenGL'], 'default_nv2a_backend': 'deko3d',
-                     'trace_xpp': trace_xpp, 'gp_aot': gp_aot},
+                     'trace_xpp': trace_xpp, 'gp_aot': gp_aot, 'native_xmv': native_xmv},
+        'codec_inputs': codec_inputs,
         'inputs': inputs,
         'outputs': outputs,
         'devkitpro': dkp.as_posix(),

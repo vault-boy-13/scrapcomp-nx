@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "a42ed5c193d4b3aa59188447f5c5f67ca76d6c99fe90d68e38b1da16031363ff",
+      "tree_sha256": "ecb6dbde52ff4410fa45ea58d9ea9f122a89dca2cee4bac36fb21b933b16459d",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -93,6 +93,11 @@
     "patches/runtime/0057-repack-unaligned-native-vertices.patch": "eae40f8832f7f978b0f3f47f0b9a3deb50033f2163479ae2e28cfe63c022f072",
     "patches/runtime/0058-deko-short3-cull-bounds.patch": "fb7ba0920f1bc620af9a000858448b1d4f2cfffa54b5ca6e6e5d57c014fa7cbc",
     "patches/runtime/0059-wait-on-flip-retire-event.patch": "2cef8d11f39a6b98a2d47626b9f7f56d799dffc3e9ec0cd649ecf643ae1947bb",
+    "patches/runtime/0060-switch-exact-audio-limiter-table.patch": "c48c16e9689f170da8c99c685a212bf318c76ceec3e52efe43a7251bbe5767ae",
+    "patches/runtime/0061-deko-gpu-clip-short3.patch": "62498f99ca2f666655d5e55354f894b97a290b251bb82856f97917688db248eb",
+    "patches/runtime/0062-xmv-neon-mmx-transform.patch": "808512b4598856a071e708c8571f5e2d9e7a0fe9686b5f744d0bc8cac32ddbec",
+    "patches/runtime/0063-switch-audio-low-queue-deadline.patch": "e3928b61629e98258152433d4ec5a2e706a87cdf4c29cf897ad53514b06a4bc7",
+    "patches/runtime/0064-deko-cache-short3-bounds.patch": "0ea905c04f8ddf00e4148929ec9fe6d41bb99e981aafb87a5bd06631d8245626",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
     "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",

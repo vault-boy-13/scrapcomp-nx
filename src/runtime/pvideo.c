@@ -6,17 +6,76 @@
 #include "pvideo.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#if defined(__SWITCH__) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static uint32_t *pixels;
 static size_t pixel_capacity;
 static uint64_t next_scanout;
 static unsigned shown, stopped;
+static uint8_t *image_yuy2;
+static size_t image_yuy2_capacity;
+static uint32_t cached_size;
 static unsigned char byte_clamp(int value)
 {
     return value < 0 ? 0 : value > 255 ? 255 : (unsigned char)value;
 }
 
-int scrap_pvideo_tick(uintptr_t guest_offset, uint64_t now_us, ScrapVideoPresent present)
+#if defined(__SWITCH__) && defined(__aarch64__)
+static inline int16x8_t yuy2_delta(uint8x8_t bytes, uint8_t offset)
+{
+    return vreinterpretq_s16_u16(vsubl_u8(bytes, vdup_n_u8(offset)));
+}
+
+static inline uint8x8_t yuy2_channel(int32x4_t lo, int32x4_t hi)
+{
+    return vqmovn_u16(vcombine_u16(vqshrun_n_s32(lo, 8), vqshrun_n_s32(hi, 8)));
+}
+#endif
+
+static void yuy2_to_argb(uint32_t *dst, const uint8_t *row, uint32_t width)
+{
+    uint32_t x = 0;
+#if defined(__SWITCH__) && defined(__aarch64__)
+    const int32x4_t rounding = vdupq_n_s32(128);
+    for (; x + 8 <= width; x += 8) {
+        /* YUY2 shares chroma across pairs. Keep the scalar BT.601
+         * coefficients, rounding and saturation for every lane. */
+        uint8x8x2_t packed = vld2_u8(row + x * 2);
+        uint8x8x2_t uv = vuzp_u8(packed.val[1], packed.val[1]);
+        int16x8_t y = yuy2_delta(packed.val[0], 16);
+        int16x8_t u = yuy2_delta(vzip_u8(uv.val[0], uv.val[0]).val[0], 128);
+        int16x8_t v = yuy2_delta(vzip_u8(uv.val[1], uv.val[1]).val[0], 128);
+        int32x4_t l0 = vmlal_n_s16(rounding, vget_low_s16(y), 298);
+        int32x4_t l1 = vmlal_n_s16(rounding, vget_high_s16(y), 298);
+        int16x4_t u0 = vget_low_s16(u), u1 = vget_high_s16(u);
+        int16x4_t v0 = vget_low_s16(v), v1 = vget_high_s16(v);
+        uint8x8x4_t argb = {{
+            yuy2_channel(vmlal_n_s16(l0, u0, 516), vmlal_n_s16(l1, u1, 516)),
+            yuy2_channel(vmlsl_n_s16(vmlsl_n_s16(l0, u0, 100), v0, 208),
+                         vmlsl_n_s16(vmlsl_n_s16(l1, u1, 100), v1, 208)),
+            yuy2_channel(vmlal_n_s16(l0, v0, 409), vmlal_n_s16(l1, v1, 409)),
+            vdup_n_u8(255),
+        }};
+        vst4_u8((uint8_t *)(dst + x), argb);
+    }
+#endif
+    for (; x < width; ++x) {
+        const uint8_t *pair = row + (x & ~1u)*2;
+        int luminance = (int)pair[(x & 1)*2] - 16;
+        int u = (int)pair[1]-128, v = (int)pair[3]-128;
+        unsigned r = byte_clamp((298*luminance+409*v+128)>>8);
+        unsigned g = byte_clamp((298*luminance-100*u-208*v+128)>>8);
+        unsigned b = byte_clamp((298*luminance+516*u+128)>>8);
+        dst[x] = 0xFF000000u | (r<<16) | (g<<8) | b;
+    }
+}
+
+int scrap_pvideo_tick_cached(uintptr_t guest_offset, uint64_t now_us,
+                            ScrapVideoPresent present, ScrapVideoPresent repeat)
 {
     volatile uint32_t *registers = (volatile uint32_t *)(guest_offset + 0xFD000000u);
 #define VIDEO(r) registers[(r) / 4]
@@ -25,10 +84,11 @@ int scrap_pvideo_tick(uintptr_t guest_offset, uint64_t now_us, ScrapVideoPresent
         VIDEO(0x8704) = 0; /* STOP reads zero */
         if (stopped++ < 8) fprintf(stderr, "[PVIDEO] scanout stopped\n");
         next_scanout = 0;
+        cached_size = 0;
         return 0;
     }
     uint32_t use = VIDEO(0x8700);
-    if (!(use & 0x11)) { next_scanout = 0; return 0; }
+    if (!(use & 0x11)) { next_scanout = 0; cached_size = 0; return 0; }
     uint32_t bank = (use & 1) ? 0 : 4;
     uint32_t size_in = VIDEO(0x8928 + bank);
     if (!size_in || size_in == 0xFFFFFFFFu) return 0;
@@ -65,25 +125,53 @@ int scrap_pvideo_tick(uintptr_t guest_offset, uint64_t now_us, ScrapVideoPresent
         pixels = replacement; pixel_capacity = count;
     }
     const uint8_t *source = (const uint8_t *)(guest_offset + 0x80000000u + base + offset);
-    for (uint32_t y=0;y<height;y++) {
-        const uint8_t *row = source + (size_t)y*pitch;
-        for (uint32_t x=0;x<width;x++) {
-            const uint8_t *pair = row + (x & ~1u)*2;
-            int luminance = (int)pair[(x & 1)*2] - 16;
-            int u = (int)pair[1]-128, v = (int)pair[3]-128;
-            unsigned r = byte_clamp((298*luminance+409*v+128)>>8);
-            unsigned g = byte_clamp((298*luminance-100*u-208*v+128)>>8);
-            unsigned b = byte_clamp((298*luminance+516*u+128)>>8);
-            pixels[(size_t)y*width+x] = 0xFF000000u | (r<<16) | (g<<8) | b;
+    const size_t row_bytes = (size_t)width * 2;
+    int same = repeat && cached_size == size_in;
+    if (same) {
+        for (uint32_t y = 0; y < height; ++y) {
+            if (memcmp(image_yuy2 + y * row_bytes, source + (size_t)y * pitch, row_bytes)) {
+                same = 0;
+                break;
+            }
+        }
+    }
+    if (!same) {
+        cached_size = 0;
+        if (repeat && count * 2 > image_yuy2_capacity) {
+            uint8_t *replacement = realloc(image_yuy2, count * 2);
+            if (!replacement) return -1;
+            image_yuy2 = replacement;
+            image_yuy2_capacity = count * 2;
+        }
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint8_t *row = source + (size_t)y * pitch;
+            if (repeat) {
+                uint8_t *saved = image_yuy2 + y * row_bytes;
+                memcpy(saved, row, row_bytes);
+                row = saved;
+            }
+            yuy2_to_argb(pixels + (size_t)y * width, row, width);
         }
     }
     if (VIDEO(0x8920 + bank) != offset || VIDEO(0x8928 + bank) != size_in ||
-        VIDEO(0x8704) & 1) return 0; /* producer changed frame while sampling */
-    if (!present(pixels, width, height, out_width, out_height)) return -1;
+        (VIDEO(0x8704) & 1) ||
+        (repeat && (VIDEO(0x8700) != use || VIDEO(0x8900 + bank) != base ||
+                    VIDEO(0x8958 + bank) != format)))
+        return 0; /* producer changed the view while sampling */
+    if (!(same ? repeat : present)(pixels, width, height, out_width, out_height)) {
+        cached_size = 0;
+        return -1;
+    }
+    cached_size = repeat ? size_in : 0;
     next_scanout = now_us + 16683;
     if (shown++ < 3 || shown % 60 == 0)
         fprintf(stderr, "[PVIDEO] frame=%u source=%08X %ux%u pitch=%u -> %ux%u\n",
                 shown, 0x80000000u+base+offset, width, height, pitch, out_width, out_height);
     return 1;
 #undef VIDEO
+}
+
+int scrap_pvideo_tick(uintptr_t guest_offset, uint64_t now_us, ScrapVideoPresent present)
+{
+    return scrap_pvideo_tick_cached(guest_offset, now_us, present, NULL);
 }

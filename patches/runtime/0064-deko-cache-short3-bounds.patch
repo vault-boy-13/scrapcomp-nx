@@ -1,0 +1,46 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -199,6 +199,10 @@
+     void (*select_raw_inputs)(Nv2aRawBatch *batch);
+     /* Receives only the range and timings for a batch rejected by culling. */
+     void (*trace_culled)(const Nv2aRawBatch *batch);
++    /* Optional reuse of exact model-space bounds for large array draws. */
++    void (*short3_bounds)(const uint8_t *source, uint32_t vertices, uint32_t stride,
++                          float minimum[3], float maximum[3],
++                          void (*compute)(const uint8_t *, uint32_t, uint32_t, float *, float *));
+ } Nv2aBackend;
+ 
+ /* Allocate and fill the packed destination synchronously inside draw_raw. */
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2863,7 +2863,7 @@
+ } s_cull = { .on = -1 };
+ 
+ #if NV2A_RAW_NEON
+-static inline void cull_short3_bounds(const uint8_t *p, uint32_t count, size_t stride,
++static void cull_short3_bounds(const uint8_t *p, uint32_t count, uint32_t stride,
+                                       float bmin[3], float bmax[3])
+ {
+     int16x4_t lo0 = vdup_n_s16(INT16_MAX), lo1 = lo0;
+@@ -2920,14 +2920,14 @@
+     }
+ #if NV2A_RAW_NEON
+     if (!s_gpu.inline_active && a->type == 5 && a->size == 3 && nv >= 8 &&
+-        s_backend && (s_backend->flags & NV2A_BACKEND_SHORT3_BOUNDS)) {
++        (a->stride == 22 || a->stride == 26) && s_backend) {
+         const uint8_t *p = base + (size_t)lo * a->stride;
+-        if (a->stride == 22) {
+-            cull_short3_bounds(p, nv, 22, bmin, bmax);
++        if (nv >= 512 && s_backend->short3_bounds) {
++            s_backend->short3_bounds(p, nv, a->stride, bmin, bmax, cull_short3_bounds);
+             return 1;
+         }
+-        if (a->stride == 26) {
+-            cull_short3_bounds(p, nv, 26, bmin, bmax);
++        if (s_backend->flags & NV2A_BACKEND_SHORT3_BOUNDS) {
++            cull_short3_bounds(p, nv, a->stride, bmin, bmax);
+             return 1;
+         }
+     }

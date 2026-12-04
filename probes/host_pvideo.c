@@ -6,12 +6,19 @@
 #include "../src/runtime/pvideo.h"
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c); return 1; } } while (0)
 static unsigned presents;
+static unsigned repeats;
+static uint32_t first_pixel = 0xFF000000u;
 static int present(const uint32_t *pixels, unsigned w, unsigned h, unsigned ow, unsigned oh)
 {
-    if(w!=2 || h!=2 || ow!=2 || oh!=2 || pixels[0]!=0xFF000000u ||
+    if(w!=2 || h!=2 || ow!=2 || oh!=2 || pixels[0]!=first_pixel ||
        pixels[1]!=0xFFFFFFFFu || pixels[2]!=0xFFFF0000u || pixels[3]!=0xFFFF0000u) abort();
     ++presents;
     return 1;
+}
+static int repeat(const uint32_t *pixels, unsigned w, unsigned h, unsigned ow, unsigned oh)
+{
+    ++repeats;
+    return present(pixels, w, h, ow, oh);
 }
 int main(void)
 {
@@ -42,6 +49,18 @@ int main(void)
     for(unsigned offset=0x8900;offset<=0x8958;offset+=8) R(offset+4)=R(offset);
     R(0x8700)=0x10;
     CHECK(scrap_pvideo_tick(0,20005,present)==1 && presents==3);
-    puts("PASS: YUY2 pixels, refresh gating, persistent BUFFER, STOP, bank 1 and strict invalid layouts/ranges");
+    CHECK(scrap_pvideo_tick_cached(0,36688,present,repeat)==1 && presents==4 && repeats==0);
+    ((unsigned char *)0x80001000)[4]=0xFF; /* Row padding is not image data. */
+    CHECK(scrap_pvideo_tick_cached(0,53371,present,repeat)==1 && presents==5 && repeats==1);
+    ((unsigned char *)0x80001000)[0]=235;
+    first_pixel=0xFFFFFFFFu;
+    CHECK(scrap_pvideo_tick_cached(0,70054,present,repeat)==1 && presents==6 && repeats==1);
+    R(0x8700)=1;
+    CHECK(scrap_pvideo_tick_cached(0,86737,present,repeat)==1 && presents==7 && repeats==2);
+    R(0x8704)=1;
+    CHECK(scrap_pvideo_tick_cached(0,86738,present,repeat)==0);
+    R(0x8700)=1;
+    CHECK(scrap_pvideo_tick_cached(0,86739,present,repeat)==1 && presents==8 && repeats==2);
+    puts("PASS: YUY2 pixels, refresh gating, STOP, bank 1, strict ranges and exact frame reuse");
     return 0;
 }

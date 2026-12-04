@@ -102,8 +102,7 @@ static void observe_audio(const int16_t *input, const int16_t *output, int frame
     peak = 0;
 }
 
-static int present_video(const uint32_t *pixels, uint32_t width, uint32_t height,
-                         uint32_t output_width, uint32_t output_height)
+static void dump_video_frame(const uint32_t *pixels, uint32_t width, uint32_t height)
 {
     static unsigned frames;
     if (++frames == 119) {
@@ -118,14 +117,28 @@ static int present_video(const uint32_t *pixels, uint32_t width, uint32_t height
             if (written != count || error) exit(83);
         }
     }
+}
+
+static int present_video(const uint32_t *pixels, uint32_t width, uint32_t height,
+                         uint32_t output_width, uint32_t output_height)
+{
+    dump_video_frame(pixels, width, height);
     return use_deko ? scrap_deko_video(pixels, width, height, output_width, output_height)
                     : nv2a_gl_present_overlay(pixels, width, height, output_width, output_height);
+}
+
+static int repeat_video(const uint32_t *pixels, uint32_t width, uint32_t height,
+                        uint32_t output_width, uint32_t output_height)
+{
+    dump_video_frame(pixels, width, height);
+    return scrap_deko_video_repeat(width, height, output_width, output_height);
 }
 
 static void poll_video(void)
 {
     uint64_t us = armTicksToNs(armGetSystemTick()) / 1000;
-    if (scrap_pvideo_tick((uintptr_t)g_xbox_mem_offset, us, present_video) < 0) {
+    if (scrap_pvideo_tick_cached((uintptr_t)g_xbox_mem_offset, us, present_video,
+                                use_deko ? repeat_video : NULL) < 0) {
         fprintf(stderr, "[FAULT] PVIDEO scanout failed\n");
         exit(83);
     }
@@ -151,8 +164,9 @@ static int configure_diagnostics(void)
 {
     static const char *const allowed[] = {
         "RECOMP_PAD_SCRIPT", "RECOMP_NX_PAD_MERGE", "RECOMP_USB_TRACE", "RECOMP_GL_DUMP", "RECOMP_GL_TRACE",
-        "RECOMP_PVIDEO_DUMP", "RECOMP_NV2A_TRACE",
-        "RECOMP_AUDIO_DUMP", "RECOMP_AUDIO_METRICS", "RECOMP_WATCHDOG_SECS", "RECOMP_WATCHDOG_KEEP",
+        "RECOMP_PVIDEO_DUMP", "RECOMP_NV2A_TRACE", "RECOMP_QUIET",
+        "RECOMP_AUDIO_DUMP", "RECOMP_AUDIO_METRICS", "RECOMP_AUDIO_VOLUME",
+        "RECOMP_WATCHDOG_SECS", "RECOMP_WATCHDOG_KEEP",
         "RECOMP_NX_SHM", "RECOMP_NV2A_CAPTURE_AT",
         "RECOMP_GPU_BACKEND", "RECOMP_PROG_CACHE",
         "RECOMP_DEKO_DUMP", "RECOMP_DEKO_TRACE", "RECOMP_DEKO_SYNC_IO",
@@ -217,9 +231,10 @@ static int game_main(void)
     }
     fprintf(stderr, "[BOOT] GPU backend: %s\n", backend);
     if (use_deko) scrap_deko_check_library();
+    /* Periodic runtime summaries do synchronous SD writes on guest threads. */
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
         setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1) ||
-        setenv("RECOMP_NV2A_TRACE", "0", 0)) {
+        setenv("RECOMP_NV2A_TRACE", "0", 0) || setenv("RECOMP_QUIET", "1", 0)) {
         perror("[BOOT] setenv");
         return 3;
     }
@@ -247,6 +262,9 @@ static int game_main(void)
     xbox_OhciInit();
     if (getenv("RECOMP_AUDIO_METRICS"))
         xa2_set_observer(observe_audio);
+    /* Preserve the level of quiet guest PCM on Switch. The output backend
+     * still limits peaks, and an explicit audio-volume setting takes precedence. */
+    xa2_set_master_volume(1.0f);
     g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
     if (!g_apu_state || xbox_MmioRegister(0xFE800000u, 0xFE880000u,
                                          apu_read, apu_write, g_apu_state)) {

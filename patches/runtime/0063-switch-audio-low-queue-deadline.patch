@@ -1,0 +1,84 @@
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -476,9 +476,13 @@
+         s_thr_late_max_us = now_us - d->next_frame_time_us;
+     if (xa2_is_active() && xa2_queued() < xa2_queue_target() / 2) {
+         s_thr_lowq++;
++#if !defined(__SWITCH__)
+         qemu_mutex_unlock(&d->lock);
+         SwitchToThread();
+         qemu_mutex_lock(&d->lock);
++#endif
++        /* Horizon continues the low-queue block immediately. The frame
++         * loop already hands the lock to posted waiters after each 32 samples. */
+         if (d->next_frame_time_us == 0 ||
+             now_us - d->next_frame_time_us > EP_CATCHUP_US)
+             d->next_frame_time_us = now_us;
+@@ -748,7 +752,7 @@
+ 
+     fprintf(stderr, "[APU] Shutting down MCPX APU...\n");
+ 
+-    qemu_mutex_lock(&d->lock);
++    mcpx_apu_lock_guest(d);
+     mcpx_apu_wait_for_idle(d);
+     qatomic_set(&d->exiting, true);
+     qemu_cond_signal(&d->cond);
+@@ -863,7 +867,7 @@
+     g_test_tone.active = true;
+ 
+     /* Make sure waveOut is running - enable SECTL and resume APU thread */
+-    qemu_mutex_lock(&d->lock);
++    mcpx_apu_lock_guest(d);
+     d->regs[NV_PAPU_SECTL] = NV_PAPU_SECTL_XCNTMODE & ~NV_PAPU_SECTL_XCNTMODE_OFF;
+     d->regs[NV_PAPU_FECTL] = NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING;
+     /* Initialize empty voice lists so VP frame doesn't crash */
+diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
+--- a/src/apu/apu_vp.c
++++ b/src/apu/apu_vp.c
+@@ -1148,6 +1148,9 @@
+     }
+ }
+ 
++static int g_tr_on = -1;
++static void apu_vp_trace_voice(MCPXAPUState *d, uint16_t v, float peak, float ea);
++
+ static void voice_process(MCPXAPUState *d,
+                           float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME],
+                           float sample_buf[NUM_SAMPLES_PER_FRAME][2],
+@@ -1233,8 +1236,7 @@
+                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+     if (!active) return;
+ 
+-    {   /* RECOMP_APU_TRACE: what the unpaused voices hold */
+-        extern void apu_vp_trace_voice(MCPXAPUState *d, uint16_t v, float peak, float ea);
++    if (g_tr_on) { /* RECOMP_APU_TRACE: what the unpaused voices hold */
+         float pk = 0.0f;
+         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
+             pk = fmaxf(pk, fmaxf(fabsf(samples[i][0]), fabsf(samples[i][1])));
+@@ -1373,15 +1375,13 @@
+ 
+ /* RECOMP_APU_TRACE: once a second, how many voices were unpaused and how many
+  * fetched non-silent samples, with the registers of one of each kind. */
+-static int   g_tr_on = -1, g_tr_unpaused, g_tr_sounding;
++static int   g_tr_unpaused, g_tr_sounding;
+ static char  g_tr_quiet[200], g_tr_loud[200];
+ static uint32_t g_tr_seen[8];
+ 
+-void apu_vp_trace_voice(MCPXAPUState *d, uint16_t v, float peak, float ea)
++static void apu_vp_trace_voice(MCPXAPUState *d, uint16_t v, float peak, float ea)
+ {
+     char *dst;
+-    if (g_tr_on < 0) g_tr_on = getenv("RECOMP_APU_TRACE") != NULL;
+-    if (!g_tr_on) return;
+     if (peak > 0.0f && !(g_tr_seen[v / 32] & (1u << (v % 32)))) {
+         g_tr_seen[v / 32] |= 1u << (v % 32);
+         fprintf(stderr, "[APU-ACTIVE] v%03X peak %.6f ea %.3f rate %.6f fmt %08X ba %08X ebo %X cbo %X\n",
+@@ -1430,6 +1430,7 @@
+ void mcpx_apu_vp_frame(MCPXAPUState *d,
+                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
+ {
++    if (g_tr_on < 0) g_tr_on = getenv("RECOMP_APU_TRACE") != NULL;
+     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
+     g_vp_voices_now = 0;
+ 

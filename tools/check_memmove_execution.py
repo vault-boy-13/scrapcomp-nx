@@ -3,27 +3,37 @@
 Game-derived C and section bytes remain in the ignored build directory.
 The published driver and test data pattern contain no game code or assets.
 """
+import json
 from pathlib import Path
+import re
 import sys
 import workspace as ws
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'runtime/xboxrecomp'))
 from tools.recomp import config
-from tools.recomp.translator import FunctionTranslator
 
 
 def main():
     image = ws.checked_image()
     config.configure_from_xbe(str(image))
     raw = image.read_bytes()
-    start, end = 0x17BA30, 0x17BD6D
-    translator = FunctionTranslator(raw, {
-        start: {'_addr': start, 'start': hex(start), 'end': end,
-                'size': end - start, 'section': '.text'},
-    })
-    translator.coalesce_function(start, end, [])
-    body = translator.translate_function(start, translator.func_db[start])
+    generated = ROOT / 'generated' / ws.IMAGE['sha256'][:16]
+    manifest = json.loads((generated / 'codegen-manifest.json').read_text(encoding='utf-8'))
+    if manifest['coalesce_sha256'] != ws.digest(ROOT / ws.IMAGE['coalesce_functions']):
+        raise RuntimeError('CFG recovery configuration differs from codegen; run generate')
+    # Exercise the production body so a missing recovery entry cannot be hidden
+    # by applying it again in the test.
+    definition = re.compile(r'^void sub_0017BA30\(void\)\n\{\n.*?^\}\n', re.M | re.S)
+    for path in sorted((generated / 'c').glob('recomp_[0-9][0-9][0-9][0-9].c')):
+        match = definition.search(path.read_text(encoding='utf-8'))
+        if match:
+            if ws.digest(path) != manifest['files'][path.name]:
+                raise RuntimeError(f'Generated C differs from its manifest: {path.name}')
+            body = match[0]
+            break
+    else:
+        raise RuntimeError('Copy routine sub_0017BA30 missing from generated C')
     directory = ROOT / 'build/tests/memmove-execution'
     directory.mkdir(parents=True, exist_ok=True)
     section = next(s for s in config._SECTIONS if s.name == '.text')

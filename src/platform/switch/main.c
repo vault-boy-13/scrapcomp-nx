@@ -16,6 +16,7 @@
 #include "nv2a_deko.h"
 #include "nv2a_overlay.h"
 #include "ohci.h"
+#include "input/xinput_nx.h"
 #include "recomp_types.h"
 #include "scrap_image.h"
 #include "xbox_memory_layout.h"
@@ -316,6 +317,11 @@ int main(void)
         return 2;
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
+
+    if (xbox_nx_input_init())
+        fprintf(stderr, "[INPUT] Switch HID initialized on the libnx main thread\n");
+    else
+        fprintf(stderr, "[INPUT] Switch HID shared memory unavailable; XInput reads will fail closed\n");
 
     /* The original entry runs inline and needs more native stack than the
      * libnx main thread. Runtime-created guest threads retain their own ABI. */

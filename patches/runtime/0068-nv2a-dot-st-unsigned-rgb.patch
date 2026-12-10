@@ -1,0 +1,32 @@
+diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
+--- a/src/nv2a_gl/gl_psh.c
++++ b/src/nv2a_gl/gl_psh.c
+@@ -237,8 +237,28 @@
+     return s < t ? s : t - 1;
+ }
+ 
++static int unsigned_dot_input(const Nv2aPshKey *k, int t)
++{
++    return t > 0 && ((k->other_input >> (4 * (t - 1))) & 0xF) == 0;
++}
++
+ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
+ {
++    /* With unsigned RGB mapping, DOTPRODUCT supplies the first coordinate
++     * for the next DOT_ST stage. DOT_ST also computes its own coordinate
++     * from the selected earlier stage instead of sampling at vT.xy. */
++    if (mode == 0x11 && t >= 1 && t <= 2 && unsigned_dot_input(k, t)) {
++        emit(o, "    float dot%d = dot(vT%d.xyz, T%d.rgb);\n", t, t, input_stage(k, t));
++        emit(o, "    vec4 T%d = vec4(0.0);\n", t);
++        return;
++    }
++    if (mode == 0x09 && t >= 2 && unsigned_dot_input(k, t) && unsigned_dot_input(k, t - 1) &&
++            ((k->shader_program >> (5 * (t - 1))) & 0x1F) == 0x11) {
++        emit(o, "    float dot%d = dot(vT%d.xyz, T%d.rgb);\n", t, t, input_stage(k, t));
++        emit(o, "    vec4 T%d = texture(t%d, vec2(dot%d, dot%d) * u_tscale[%d]);\n",
++             t, t, t - 1, t, t);
++        return;
++    }
+     switch (mode) {
+     case 6:                                          /* BUMPENVMAP */
+     case 7:                                          /* BUMPENVMAP_LUM */

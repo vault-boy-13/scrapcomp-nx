@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "7d8168533ca654c40a013344155e4707c4556e42f9cbe5352138f421cfe198a7",
+      "tree_sha256": "1799b11a508971f97ed83c43503aadf778b389718b37bb3a747b39f5a3e41654",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -101,6 +101,9 @@
     "patches/runtime/0065-switch-hid-input-init-order.patch": "c2cc3f1fca4272c90728763b7683c8d7afc23fa4c1877afa719dae0653e8c173",
     "patches/runtime/0066-switch-crash-diagnostics.patch": "156ad34b112ad34bd309533521da006b3caaa227e205c6ff068ed2300eab8aee",
     "patches/runtime/0067-recomp-cc-boundary-local-jump.patch": "d4fe8a7081d263470be8f112522c7b861b0dfcf819f030a77bb21956bd57538d",
+    "patches/runtime/0068-nv2a-dot-st-unsigned-rgb.patch": "5116eba0dd9462b2ba6d1ab7a168c2139631d5c9a373f5d52c55b4d77d146755",
+    "patches/runtime/0069-nv2a-fixed-function-fog.patch": "e1baf1a437b0ff337b2df8727edd29386782f4b2a7f8644471940373a36b2536",
+    "patches/runtime/0070-nv2a-dot-rgb-mapping.patch": "bcc28614a3636ae1500533bfbe14cd235ce02a00cc4cce3a0726f60cf1e29ff6",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
     "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",

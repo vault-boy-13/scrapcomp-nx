@@ -1,0 +1,102 @@
+diff --git a/src/nv2a_gl/gl_psh.h b/src/nv2a_gl/gl_psh.h
+--- a/src/nv2a_gl/gl_psh.h
++++ b/src/nv2a_gl/gl_psh.h
+@@ -14,8 +14,23 @@
+     uint32_t control;          /* NV097_SET_COMBINER_CONTROL */
+     uint32_t final0, final1;   /* SPECULAR_FOG_CW0 / CW1 */
+     uint32_t shader_program;   /* NV097_SET_SHADER_STAGE_PROGRAM */
+-    uint32_t other_input;      /* NV097_SET_SHADER_OTHER_STAGE_INPUT */
++    uint32_t other_input;      /* stage routing and DOT mappings in PGRAPH_SHADERCTL */
+ } Nv2aPshKey;
++
++/* The NV097 methods update separate fields in one PGRAPH register.
++ * Only DOTPROGRAM and DOT_ST use the DOT mappings in this translator. */
++static inline uint32_t nv2a_gl_psh_stage_inputs(const uint32_t *regs)
++{
++    uint32_t modes = regs[0x1e70 / 4];
++    uint32_t routing = regs[0x1e78 / 4] & ~0xfffu;
++    uint32_t mappings = regs[0x1e74 / 4];
++    for (unsigned stage = 1; stage < 4; ++stage) {
++        uint32_t mode = (modes >> (5 * stage)) & 31;
++        if (mode == 0x11 || mode == 0x09)
++            routing |= mappings & (0xfu << (4 * (stage - 1)));
++    }
++    return routing;
++}
+ 
+ /* Nonzero: emit Vulkan GLSL (nv2a_vk) instead of GLSL 3.30 (gl_vsh.c). */
+ extern int nv2a_shader_vk;
+diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
+--- a/src/nv2a_gl/gl_psh.c
++++ b/src/nv2a_gl/gl_psh.c
+@@ -237,24 +237,36 @@
+     return s < t ? s : t - 1;
+ }
+ 
+-static int unsigned_dot_input(const Nv2aPshKey *k, int t)
+-{
+-    return t > 0 && ((k->other_input >> (4 * (t - 1))) & 0xF) == 0;
++static uint32_t dot_mapping(const Nv2aPshKey *k, int stage)
++{
++    return (k->other_input >> (4 * (stage - 1))) & 7;
++}
++
++static void emit_dot(Out *o, const Nv2aPshKey *k, int stage)
++{
++    const int source = input_stage(k, stage);
++    switch (dot_mapping(k, stage)) {
++    case 1: /* D3D signed mapping: byte 128 is zero. */
++        emit(o, "    float dot%d = dot(vT%d.xyz, (T%d.rgb * 255.0 - 128.0) / 127.0);\n",
++             stage, stage, source);
++        break;
++    default:
++        emit(o, "    float dot%d = dot(vT%d.xyz, T%d.rgb);\n", stage, stage, source);
++        break;
++    }
+ }
+ 
+ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
+ {
+-    /* With unsigned RGB mapping, DOTPRODUCT supplies the first coordinate
+-     * for the next DOT_ST stage. DOT_ST also computes its own coordinate
+-     * from the selected earlier stage instead of sampling at vT.xy. */
+-    if (mode == 0x11 && t >= 1 && t <= 2 && unsigned_dot_input(k, t)) {
+-        emit(o, "    float dot%d = dot(vT%d.xyz, T%d.rgb);\n", t, t, input_stage(k, t));
++    /* DOTPRODUCT supplies the first coordinate for the next DOT_ST stage. */
++    if (mode == 0x11 && t >= 1 && t <= 2 && dot_mapping(k, t) <= 1) {
++        emit_dot(o, k, t);
+         emit(o, "    vec4 T%d = vec4(0.0);\n", t);
+         return;
+     }
+-    if (mode == 0x09 && t >= 2 && unsigned_dot_input(k, t) && unsigned_dot_input(k, t - 1) &&
++    if (mode == 0x09 && t >= 2 && dot_mapping(k, t) <= 1 && dot_mapping(k, t - 1) <= 1 &&
+             ((k->shader_program >> (5 * (t - 1))) & 0x1F) == 0x11) {
+-        emit(o, "    float dot%d = dot(vT%d.xyz, T%d.rgb);\n", t, t, input_stage(k, t));
++        emit_dot(o, k, t);
+         emit(o, "    vec4 T%d = texture(t%d, vec2(dot%d, dot%d) * u_tscale[%d]);\n",
+              t, t, t - 1, t, t);
+         return;
+diff --git a/src/nv2a_gl/nv2a_gl.c b/src/nv2a_gl/nv2a_gl.c
+--- a/src/nv2a_gl/nv2a_gl.c
++++ b/src/nv2a_gl/nv2a_gl.c
+@@ -1367,7 +1367,7 @@
+     k->final0 = r[0x288 / 4];
+     k->final1 = r[0x28C / 4];
+     k->shader_program = r[0x1E70 / 4];
+-    k->other_input = r[0x1E78 / 4];
++    k->other_input = nv2a_gl_psh_stage_inputs(r);
+ }
+ 
+ /* NV097 primitive -> GL, rewriting the ones core GL lacks. */
+diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
+--- a/src/nv2a_vk/nv2a_vk.c
++++ b/src/nv2a_vk/nv2a_vk.c
+@@ -2722,7 +2722,7 @@
+     k->final0 = r[0x288 / 4];
+     k->final1 = r[0x28C / 4];
+     k->shader_program = r[0x1E70 / 4];
+-    k->other_input = r[0x1E78 / 4];
++    k->other_input = nv2a_gl_psh_stage_inputs(r);
+ }
+ 
+ static uint32_t zmax_of(const uint32_t *r)

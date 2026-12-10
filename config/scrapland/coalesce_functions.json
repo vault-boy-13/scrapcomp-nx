@@ -135,6 +135,28 @@
     ]
   },
   {
+    "start": "0x000B7870",
+    "end": "0x000B79C8",
+    "coalesce_starts": [
+      "0x000B793E",
+      "0x000B7940"
+    ],
+    "local_aliases": [
+      "0x000B7940"
+    ]
+  },
+  {
+    "start": "0x000B79D0",
+    "end": "0x000B7B25",
+    "coalesce_starts": [
+      "0x000B7A9B",
+      "0x000B7A9D"
+    ],
+    "local_aliases": [
+      "0x000B7A9D"
+    ]
+  },
+  {
     "start": "0x000BEDF0",
     "end": "0x000BF858",
     "coalesce_starts": [
@@ -181,6 +203,20 @@
     ]
   },
   {
+    "start": "0x0010BFC0",
+    "end": "0x0010CD09",
+    "coalesce_starts": [
+      "0x0010C294",
+      "0x0010C29B",
+      "0x0010C2B6",
+      "0x0010C2B8"
+    ],
+    "local_aliases": [
+      "0x0010C29B",
+      "0x0010C2B8"
+    ]
+  },
+  {
     "start": "0x001221A0",
     "end": "0x00122C7B",
     "coalesce_starts": [
@@ -202,6 +238,20 @@
     "local_aliases": [
       "0x00143D7F",
       "0x00143E26"
+    ]
+  },
+  {
+    "start": "0x00143F30",
+    "end": "0x001440A7",
+    "coalesce_starts": [
+      "0x00143FB0",
+      "0x00143FB2",
+      "0x00144072",
+      "0x00144074"
+    ],
+    "local_aliases": [
+      "0x00143FB2",
+      "0x00144074"
     ]
   },
   {

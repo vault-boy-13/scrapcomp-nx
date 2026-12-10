@@ -88,22 +88,26 @@ def build(caches, output, usage=False):
         if not records:
             raise RuntimeError('No shaders in the supplied caches')
         packed = work / output.name
+        compiled_sources = {}
         with packed.open('wb') as result:
             result.write(struct.pack('<4sI', b'SDU1' if usage else b'SDK2', len(records)))
             for vertex in records:
                 compiled = []
+                vertex_glsl = deko_shader(vertex.read_text(encoding='utf-8'), 'vert')
                 for stage in ('vert', 'frag'):
                     source = vertex.with_suffix('.' + stage)
-                    glsl = source.read_text(encoding='utf-8')
-                    glsl = deko_shader(glsl, stage) if stage == 'vert' else fragment_shader(glsl)
-                    source.write_text(glsl, encoding='utf-8')
-                    binary = source.with_suffix(f'.{stage}.dksh')
-                    subprocess.run(['rtk', 'proxy', str(uam), '-s', stage,
-                                    '-o', str(binary), str(source)], check=True)
-                    compiled.append(binary.read_bytes())
+                    glsl = vertex_glsl if stage == 'vert' else fragment_shader(source.read_text(encoding='utf-8'))
+                    key = stage, glsl
+                    if key not in compiled_sources:
+                        source.write_text(glsl, encoding='utf-8')
+                        binary = source.with_suffix(f'.{stage}.dksh')
+                        subprocess.run(['rtk', 'proxy', str(uam), '-s', stage,
+                                        '-o', str(binary), str(source)], check=True)
+                        compiled_sources[key] = binary.read_bytes()
+                    compiled.append(compiled_sources[key])
                 result.write(struct.pack('<QII', int(vertex.stem, 16), *map(len, compiled)))
                 if usage:
-                    result.write(struct.pack('<HH', *vertex_usage(vertex.read_text(encoding='utf-8'))))
+                    result.write(struct.pack('<HH', *vertex_usage(vertex_glsl)))
                 for binary in compiled:
                     result.write(binary)
         packed.replace(output)

@@ -97,7 +97,8 @@ static GLint wrap_mode(uint32_t value)
 }
 
 static int draw_reference(const ScrapNv2aDraw *d, const void *vertices, const uint32_t *indices,
-                          const void *texture, const void *lighting, uint32_t *pixels,
+                          const void *texture, const void *lighting,
+                          const float fog[SCRAP_DRAW_FOG_ROWS][4], uint32_t *pixels,
                           const char *vert, const char *frag)
 {
     if (!load_api()) return 0;
@@ -129,8 +130,12 @@ static int draw_reference(const ScrapNv2aDraw *d, const void *vertices, const ui
         p_glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, (GLsizei)stride,
                                 (const void *)(uintptr_t)(16 * i));
     }
-    p_glBindBufferBase(GL_UNIFORM_BUFFER, 0,
-        upload(GL_UNIFORM_BUFFER, d->surf, offsetof(ScrapNv2aDraw, tex_scale) - offsetof(ScrapNv2aDraw, surf)));
+    const size_t vertex_bytes = offsetof(ScrapNv2aDraw, tex_scale) - offsetof(ScrapNv2aDraw, surf);
+    uint8_t vertex[offsetof(ScrapNv2aDraw, tex_scale) - offsetof(ScrapNv2aDraw, surf) +
+                   SCRAP_DRAW_FOG_ROWS * 4 * sizeof(float)];
+    memcpy(vertex, d->surf, vertex_bytes);
+    memcpy(vertex + vertex_bytes, fog, SCRAP_DRAW_FOG_ROWS * 4 * sizeof(float));
+    p_glBindBufferBase(GL_UNIFORM_BUFFER, 0, upload(GL_UNIFORM_BUFFER, vertex, sizeof vertex));
     p_glBindBufferBase(GL_UNIFORM_BUFFER, 1,
         upload(GL_UNIFORM_BUFFER, d->tex_scale, offsetof(ScrapNv2aDraw, vp_constants) - offsetof(ScrapNv2aDraw, tex_scale)));
     p_glBindBufferBase(GL_UNIFORM_BUFFER, 6, upload(GL_UNIFORM_BUFFER, d->vp_constants, sizeof d->vp_constants));
@@ -220,8 +225,10 @@ int main(int argc, char **argv)
     size_t total = vbytes + ibytes + tbytes + lbytes;
     uint8_t *payload = malloc(total);
     uint32_t *pixels = malloc(draw.width * draw.height * 4);
-    if (!payload || !pixels || fread(payload, 1, total, input) != total ||
-        fgetc(input) != EOF || ferror(input)) return 2;
+    if (!payload || !pixels || fread(payload, 1, total, input) != total) return 2;
+    float fog[SCRAP_DRAW_FOG_ROWS][4] = {0};
+    size_t fog_bytes = fread(fog, 1, sizeof fog, input);
+    if ((fog_bytes && fog_bytes != sizeof fog) || fgetc(input) != EOF || ferror(input)) return 2;
     fclose(input);
     const uint32_t *indices = (const uint32_t *)(payload + vbytes);
     for (uint32_t i = 0; i < draw.index_count; ++i)
@@ -239,7 +246,7 @@ int main(int argc, char **argv)
     if (!context) { fprintf(stderr, "%s\n", SDL_GetError()); return 3; }
     const void *texture = payload + vbytes + ibytes;
     int ok = draw_reference(&draw, payload, indices, texture, payload + vbytes + ibytes + tbytes,
-                            pixels, argv[2], argv[3]);
+                            fog, pixels, argv[2], argv[3]);
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

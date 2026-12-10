@@ -14,9 +14,12 @@ enum {
     SCRAP_DRAW_MAX_EXTENT = 1024,
 };
 
+enum { SCRAP_DRAW_FOG_ROWS = 5 };
+
 /* Local little-endian replay input. After the header come 16 float4 attributes
  * per vertex, u32 indices and optionally a packed BGRA or DXT texture. A lit
- * capture appends the fixed-function lighting block after those payloads. */
+ * capture appends the fixed-function lighting block after those payloads.
+ * A fixed-function capture can then append the five fog uniform rows. */
 typedef struct {
     uint32_t magic, width, height, vertex_count, index_count, primitive;
     uint32_t texture_width, texture_height, texture_format, texture_address, texture_filter;

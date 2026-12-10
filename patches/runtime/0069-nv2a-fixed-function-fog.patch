@@ -1,0 +1,178 @@
+diff --git a/src/nv2a_gl/gl_vsh.h b/src/nv2a_gl/gl_vsh.h
+--- a/src/nv2a_gl/gl_vsh.h
++++ b/src/nv2a_gl/gl_vsh.h
+@@ -9,6 +9,10 @@
+  * `start` to the FINAL instruction. Returns bytes written, -1 on overflow. */
+ int nv2a_gl_vsh_program(const uint32_t (*prog)[4], uint32_t slots,
+                         uint32_t start, char *buf, size_t cap);
++
++/* The fixed-function fog fields occupy five std140 vec4 rows. */
++enum { NV2A_FIXED_FOG_ROWS = 5 };
++void nv2a_gl_fixed_fog_uniforms(const uint32_t *regs, float out[NV2A_FIXED_FOG_ROWS][4]);
+ 
+ /* Nonzero: emit Vulkan GLSL (nv2a_vk). Set once, before the first shader. */
+ extern int nv2a_shader_vk;
+diff --git a/src/nv2a_gl/gl_vsh.c b/src/nv2a_gl/gl_vsh.c
+--- a/src/nv2a_gl/gl_vsh.c
++++ b/src/nv2a_gl/gl_vsh.c
+@@ -20,6 +20,7 @@
+  * flip; only presentation flips.
+  */
+ #include "gl_vsh.h"
++#include "../nv2a/nv2a_regs.h"
+ 
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -231,6 +232,23 @@
+     return o.overflow ? -1 : (int)(cap - o.left);
+ }
+ 
++void nv2a_gl_fixed_fog_uniforms(const uint32_t *regs, float out[NV2A_FIXED_FOG_ROWS][4])
++{
++    memset(out, 0, NV2A_FIXED_FOG_ROWS * sizeof *out);
++    if (!regs[NV097_SET_FOG_ENABLE / 4])
++        return;
++
++    uint32_t mode = regs[NV097_SET_FOG_MODE / 4];
++    uint32_t source = regs[NV097_SET_FOG_GEN_MODE / 4];
++    memcpy(out[0], regs + NV097_SET_FOG_PARAMS / 4, 2 * sizeof(float));
++    out[0][2] = (float)(mode ? mode : NV097_SET_FOG_MODE_V_LINEAR);
++    out[0][3] = (float)source;
++    if (source >= NV097_SET_FOG_GEN_MODE_V_RADIAL && source <= NV097_SET_FOG_GEN_MODE_V_ABS_PLANAR) {
++        memcpy(out[1], regs + NV097_SET_FOG_PLANE / 4, sizeof out[1]);
++        memcpy(out[2], regs + NV097_SET_MODEL_VIEW_MATRIX / 4, 3 * sizeof *out);
++    }
++}
++
+ /* The NV2A rasterizer takes screen positions as fixed point with a 4-bit
+  * fraction, truncated (xemu's roundScreenCoords). Xbox D3D's viewport
+  * offset carries a +0.53125 bias, so a clip-space full-screen pass starts at
+@@ -299,6 +317,7 @@
+     "    vec2 u_aa;\n"
+     "    int u_xform;\n"
+     "    float u_snap_y;\n"
++    "    vec4 u_fixed_fog[5];\n"
+     "};\n"
+     /* Transform constants, 192 per instance: an instanced draw (nv2a_vk.c)
+      * repeats one mesh with each instance's own set. NV2A_VK_INSTANCES. */
+@@ -367,6 +386,7 @@
+         "uniform vec2 u_aa;        /* logical -> real pixels */\n"
+         "uniform vec4 u_m[4];      /* fixed-function composite rows */\n"
+         "uniform vec4 u_vpoff;     /* fixed-function viewport offset */\n"
++        "uniform vec4 u_fixed_fog[5];\n"
+         "out vec4 vD0; out vec4 vD1; out vec4 vT0; out vec4 vT1;\n"
+         "out vec4 vT2; out vec4 vT3; out float vFog;\n"
+         "vec4 R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11;\n"
+@@ -506,6 +526,38 @@
+     static const char decl[] = "uniform int u_xform;      /* 0 pre-transformed, 1 fixed-function */\n";
+     static const char body[] =
+         "uniform int u_xform;      /* 0 pre-transformed, 1 fixed-function */\n"
++        /* NV097 fog source/mode values. Match the fixed-function fog
++         * distance and factor used by xemu, leaving the final clamp to
++         * the fragment combiner after interpolation. */
++        "float nv2a_fixed_fog() {\n"
++        "    vec4 params = u_fixed_fog[0];\n"
++        "    int mode = int(params.z), source = int(params.w);\n"
++        "    if (mode == 0) return 1.0;\n"
++        "    float distance = clamp(v4.a, 0.0, 1.0);\n"
++        "    if (source == 6) {\n"
++        "        distance = v5.x;\n"
++        "    } else if (source >= 1 && source <= 3) {\n"
++        "        vec3 eye = vec3(dot(u_fixed_fog[2], v0), dot(u_fixed_fog[3], v0),\n"
++        "                        dot(u_fixed_fog[4], v0));\n"
++        "        distance = source == 1 ? length(eye) : dot(u_fixed_fog[1], vec4(eye, 1.0));\n"
++        "        if (source == 3) distance = abs(distance);\n"
++        "    }\n"
++        "    float scaled = distance * params.y;\n"
++        "    float factor;\n"
++        "    if (mode == 0x2601 || mode == 0x804) {\n"
++        "        factor = params.x + scaled - 1.0;\n"
++        "    } else if (mode == 0x800 || mode == 0x802) {\n"
++        "        factor = params.x + exp2(scaled * 16.0) - 1.5;\n"
++        "    } else if (mode == 0x801 || mode == 0x803) {\n"
++        "        factor = params.x + exp2(-scaled * scaled * 32.0) - 1.5;\n"
++        "    } else {\n"
++        "        return 1.0;\n"
++        "    }\n"
++        "    if (isinf(distance) || isnan(factor))\n"
++        "        return mode == 0x2601 || mode == 0x804 || mode == 0x800 ? 1.0 : 0.0;\n"
++        "    if (mode == 0x802 || mode == 0x803 || mode == 0x804) factor = abs(factor);\n"
++        "    return clamp(factor, -3.402823466e38, 3.402823466e38);\n"
++        "}\n"
+         "void main() {\n"
+         "    if (u_xform == 1) {\n"
+         "        vec4 clip = vec4(dot(u_m[0], v0), dot(u_m[1], v0),\n"
+@@ -524,7 +576,7 @@
+         "#else\n"
+         "    vD0 = clamp(v3, 0.0, 1.0); vD1 = clamp(v4, 0.0, 1.0);\n"
+         "#endif\n"
+-        "    vT0 = v9; vT1 = v10; vT2 = v11; vT3 = v12; vFog = 0.0;\n"
++        "    vT0 = v9; vT1 = v10; vT2 = v11; vT3 = v12; vFog = nv2a_fixed_fog();\n"
+         "}\n";
+     return nv2a_shader_vk ? body + sizeof decl - 1 : body;
+ }
+diff --git a/src/nv2a_gl/nv2a_gl.c b/src/nv2a_gl/nv2a_gl.c
+--- a/src/nv2a_gl/nv2a_gl.c
++++ b/src/nv2a_gl/nv2a_gl.c
+@@ -802,7 +802,7 @@
+     GLuint     prog;
+     GLint      u_c, u_surf, u_aa, u_m, u_vpoff, u_xform;
+     GLint      u_t[4], u_tscale, u_c0, u_c1, u_fc0, u_fc1, u_fogcolor, u_afunc, u_aref;
+-    GLint      u_bump, u_bump_lum;
++    GLint      u_bump, u_bump_lum, u_fixed_fog;
+     uint32_t   used;
+     int        vpc_valid;       /* vpc holds what this program's "c" was given */
+     uint32_t   vpc_gen;         /* ... as of the executor's constant version */
+@@ -818,6 +818,7 @@
+         float surf[4], aa[2], m[16], vpoff[4], tscale[4][2];
+         float bump[4][4], bump_lum[4][2];
+         float c0[8][4], c1[8][4], fog[4], fc[2][4], aref;
++        float fixed_fog[NV2A_FIXED_FOG_ROWS][4];
+         int   xform, afunc;
+     } uni;
+ } GlProg;
+@@ -1085,6 +1086,7 @@
+     p->u_m = glGetUniformLocation(p->prog, "u_m");
+     p->u_vpoff = glGetUniformLocation(p->prog, "u_vpoff");
+     p->u_xform = glGetUniformLocation(p->prog, "u_xform");
++    p->u_fixed_fog = glGetUniformLocation(p->prog, "u_fixed_fog");
+     p->u_tscale = glGetUniformLocation(p->prog, "u_tscale");
+     p->u_bump = glGetUniformLocation(p->prog, "u_bump");
+     p->u_bump_lum = glGetUniformLocation(p->prog, "u_bump_lum");
+@@ -1742,6 +1744,8 @@
+         memcpy(u.m, m, sizeof u.m);
+         memcpy(u.vpoff, b->vp_offset, sizeof u.vpoff);
+         memcpy(u.tscale, tscale, sizeof u.tscale);
++        if (p->u_fixed_fog >= 0)
++            nv2a_gl_fixed_fog_uniforms(r, u.fixed_fog);
+         for (i = 1; i < 4; ++i) {
+             uint32_t base = (0x1B00u + i * 0x40u) / 4;
+             memcpy(u.bump[i], r + base + 10, sizeof u.bump[i]);
+@@ -1763,6 +1767,7 @@
+             if (p->u_m >= 0) glUniform4fv(p->u_m, 4, u.m);
+             if (p->u_vpoff >= 0) glUniform4fv(p->u_vpoff, 1, u.vpoff);
+             if (p->u_xform >= 0) glUniform1i(p->u_xform, u.xform);
++            if (p->u_fixed_fog >= 0) glUniform4fv(p->u_fixed_fog, NV2A_FIXED_FOG_ROWS, u.fixed_fog[0]);
+             if (p->u_tscale >= 0) glUniform2fv(p->u_tscale, 4, &u.tscale[0][0]);
+             if (p->u_bump >= 0) glUniform4fv(p->u_bump, 4, &u.bump[0][0]);
+             if (p->u_bump_lum >= 0) glUniform2fv(p->u_bump_lum, 4, &u.bump_lum[0][0]);
+diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
+--- a/src/nv2a_vk/nv2a_vk.c
++++ b/src/nv2a_vk/nv2a_vk.c
+@@ -3029,6 +3029,7 @@
+     float aa[2];
+     int32_t xform;
+     float snap_y;              /* nv2a_snap's offset for y; surf[3] is x's */
++    float fixed_fog[NV2A_FIXED_FOG_ROWS][4];
+ } VsBlock;
+ 
+ typedef struct {
+@@ -3479,6 +3480,8 @@
+         vb->aa[0] = b->aa_sx > 0 ? b->aa_sx : 1.0f;
+         vb->aa[1] = b->aa_sy > 0 ? b->aa_sy : 1.0f;
+         vb->xform = b->xform == 1 ? 1 : 0;
++        if (b->xform != 2)
++            nv2a_gl_fixed_fog_uniforms(r, vb->fixed_fog);
+         if (!uniform_upload(vb, sizeof *vb, &vat)) return;
+         ub[0].buffer = s_f->ring;
+         ub[0].offset = vat;

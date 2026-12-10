@@ -5,7 +5,7 @@ void scrap_nv2a_pixel_key(const uint32_t *r, Nv2aPshKey *key)
 {
     *key = (Nv2aPshKey){
         .control = r[0x1e60 / 4], .final0 = r[0x288 / 4], .final1 = r[0x28c / 4],
-        .shader_program = r[0x1e70 / 4], .other_input = r[0x1e78 / 4],
+        .shader_program = r[0x1e70 / 4], .other_input = nv2a_gl_psh_stage_inputs(r),
     };
     memcpy(key->color_icw, r + 0xac0 / 4, sizeof key->color_icw);
     memcpy(key->color_ocw, r + 0x1e40 / 4, sizeof key->color_ocw);

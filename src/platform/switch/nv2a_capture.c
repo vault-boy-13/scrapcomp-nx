@@ -1,7 +1,7 @@
 #include "../../runtime/nv2a_draw_capture.h"
 #include "nv2a_backend.h"
 #include "gl_vsh.h"
-#include "gl_psh.h"
+#include "../../runtime/nv2a_deko_shader.h"
 #include "gl_lighting.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
@@ -61,14 +61,8 @@ static int capture_shaders(unsigned serial, const Nv2aRawBatch *batch, int lit)
 {
     static char body[256 * 1024], vertex[272 * 1024], fragment[64 * 1024];
     const uint32_t *r = batch->regs;
-    Nv2aPshKey key = {
-        .control = r[0x1e60 / 4], .final0 = r[0x288 / 4], .final1 = r[0x28c / 4],
-        .shader_program = r[0x1e70 / 4], .other_input = r[0x1e78 / 4],
-    };
-    memcpy(key.color_icw, r + 0xac0 / 4, sizeof key.color_icw);
-    memcpy(key.color_ocw, r + 0x1e40 / 4, sizeof key.color_ocw);
-    memcpy(key.alpha_icw, r + 0x260 / 4, sizeof key.alpha_icw);
-    memcpy(key.alpha_ocw, r + 0xaa0 / 4, sizeof key.alpha_ocw);
+    Nv2aPshKey key;
+    scrap_nv2a_pixel_key(r, &key);
 
     int previous = nv2a_shader_vk;
     nv2a_shader_vk = 1;
@@ -269,6 +263,12 @@ static void capture_batch(Nv2aRawBatch *batch, float *attrs)
         float lighting[NV2A_FFP_ROWS][4];
         nv2a_gl_ffp_uniforms(r, lit, lighting);
         ok = fwrite(lighting, sizeof lighting, 1, file) == 1;
+    }
+    if (ok && batch->xform != 2) {
+        _Static_assert(SCRAP_DRAW_FOG_ROWS == NV2A_FIXED_FOG_ROWS, "fog block layout");
+        float fog[NV2A_FIXED_FOG_ROWS][4];
+        nv2a_gl_fixed_fog_uniforms(r, fog);
+        ok = fwrite(fog, sizeof fog, 1, file) == 1;
     }
     if (fclose(file) != 0 || !ok || !capture_shaders(saved, batch, lit)) {
         fprintf(stderr, "[NV2A-CAPTURE] could not write draw %u\n", saved);

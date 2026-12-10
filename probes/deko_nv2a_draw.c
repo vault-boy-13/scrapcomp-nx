@@ -226,12 +226,17 @@ static int replay(FILE *log, FILE *source)
     DkGpuAddr gpu = dkMemBlockGetGpuAddr(data);
     if (!read_to_gpu_memory(source, cpu + vertices_at, vbytes + ibytes) ||
         !read_to_gpu_memory(source, cpu + tex_at, tbytes) ||
-        !read_to_gpu_memory(source, cpu + 4096, lbytes) ||
-        fgetc(source) != EOF || ferror(source)) goto cleanup;
+        !read_to_gpu_memory(source, cpu + 4096, lbytes)) goto cleanup;
+    float fog[SCRAP_DRAW_FOG_ROWS][4] = {0};
+    size_t fog_bytes = fread(fog, 1, sizeof fog, source);
+    if ((fog_bytes && fog_bytes != sizeof fog) || fgetc(source) != EOF || ferror(source))
+        goto cleanup;
     const uint32_t *indices = (const uint32_t *)(cpu + vertices_at + vbytes);
     for (uint32_t i = 0; i < draw.index_count; ++i)
         if (indices[i] >= draw.vertex_count) goto cleanup;
-    memcpy(cpu, draw.surf, offsetof(ScrapNv2aDraw, tex_scale) - offsetof(ScrapNv2aDraw, surf));
+    const size_t vertex_bytes = offsetof(ScrapNv2aDraw, tex_scale) - offsetof(ScrapNv2aDraw, surf);
+    memcpy(cpu, draw.surf, vertex_bytes);
+    memcpy(cpu + vertex_bytes, fog, sizeof fog);
     memcpy(cpu + 256, draw.tex_scale, offsetof(ScrapNv2aDraw, vp_constants) - offsetof(ScrapNv2aDraw, tex_scale));
     memcpy(cpu + 768, draw.vp_constants, sizeof draw.vp_constants);
     fputs("Loading shaders\n", log);

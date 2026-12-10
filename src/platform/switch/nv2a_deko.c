@@ -3,6 +3,7 @@
 #include "nv2a_deko_cache.h"
 #include "../../runtime/nv2a_deko_shader.h"
 #include "gl_lighting.h"
+#include "gl_vsh.h"
 #include "nv2a_backend.h"
 #include "xbox_memory_layout.h"
 #include <arm_neon.h>
@@ -42,6 +43,7 @@ typedef struct {
     float surf[4], matrix[16], offset[4], aa[2];
     int32_t transform;
     float snap_y;
+    float fixed_fog[NV2A_FIXED_FOG_ROWS][4];
 } VertexUniforms;
 typedef struct {
     float scale[4][4], c0[8][4], c1[8][4], fc0[4], fc1[4], fog[4];
@@ -1570,6 +1572,8 @@ static void draw(const Nv2aRawBatch *b)
     };
     memcpy(vertex.matrix, b->composite, sizeof vertex.matrix);
     memcpy(vertex.offset, b->vp_offset, sizeof vertex.offset);
+    if (b->xform != 2)
+        nv2a_gl_fixed_fog_uniforms(r, vertex.fixed_fog);
     uniform(DkStage_Vertex, 0, &vertex, sizeof vertex);
     uniform(DkStage_Fragment, 1, &fragment, sizeof fragment);
     if (b->xform == 2) {

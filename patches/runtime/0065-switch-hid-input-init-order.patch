@@ -1,0 +1,100 @@
+diff --git a/src/input/xinput_nx.c b/src/input/xinput_nx.c
+--- a/src/input/xinput_nx.c
++++ b/src/input/xinput_nx.c
+@@ -71,7 +71,8 @@
+ static int      s_rotate = 1;
+ static int      s_merge_slots;
+ 
+-static void nx_pad_init(void)
++/* Called on the libnx application thread before runtime workers start. */
++static int nx_pad_init(void)
+ {
+     const char *layout = getenv("RECOMP_PAD_LAYOUT");
+     const char *joycon = getenv("RECOMP_NX_JOYCON");
+@@ -88,18 +89,37 @@
+         hidSetNpadJoyAssignmentModeSingleByDefault(HidNpadIdType_No1);
+         hidSetNpadJoyAssignmentModeSingleByDefault(HidNpadIdType_No2);
+     }
++    if (!hidGetSharedmemAddr())
++        return 0;
+     for (i = 0; i < NX_SRCS; i++)
+         padInitialize(&s_src[i], s_src_id[i]);
+     s_ready = 1;
++    return 1;
++}
++
++int xbox_nx_input_init(void)
++{
++    int ready;
++
++    mutexLock(&s_lock);
++    ready = s_ready ? hidGetSharedmemAddr() != NULL : nx_pad_init();
++    mutexUnlock(&s_lock);
++    return ready;
+ }
+ 
+ /* Bit mask of the slots that make up each player, from what is connected
+  * now (see the top of the file). Called with s_lock held. */
+-static void nx_assign(unsigned mask[NX_PADS])
++static int nx_assign(unsigned mask[NX_PADS])
+ {
+     static unsigned shown[NX_PADS] = { ~0u, ~0u };
+     unsigned on = 0;
+     int i, p;
++
++    /* libnx aborts from hidGetNpadStyleSet when HID is not initialized. */
++    if (!hidGetSharedmemAddr()) {
++        mask[0] = mask[1] = 0;
++        return 0;
++    }
+ 
+     for (i = 0; i < NX_SRCS; i++)
+         if (hidGetNpadStyleSet(s_src_id[i]))
+@@ -139,6 +159,7 @@
+         shown[0] = mask[0];
+         shown[1] = mask[1];
+     }
++    return 1;
+ }
+ 
+ /* One Joy-Con held sideways, rail up: the face buttons as Nintendo places
+@@ -198,9 +219,10 @@
+     if (port >= NX_PADS)
+         return 0;
+     mutexLock(&s_lock);
+-    if (!s_ready)
+-        nx_pad_init();
+-    nx_assign(mask);
++    if (!s_ready || !nx_assign(mask)) {
++        mutexUnlock(&s_lock);
++        return 0;
++    }
+     for (i = 0; i < NX_SRCS; i++) {
+         PadState *pad = &s_src[i];
+         u64 sb;
+@@ -331,7 +353,10 @@
+         mutexUnlock(&s_lock);
+         return;
+     }
+-    nx_assign(mask);
++    if (!nx_assign(mask)) {
++        mutexUnlock(&s_lock);
++        return;
++    }
+ 
+     /* Standard HD rumble resonances: 160 Hz low band, 320 Hz high band. */
+     v.amp_low   = (float)left  / 65535.0f;
+diff --git a/src/input/xinput_nx.h b/src/input/xinput_nx.h
+--- a/src/input/xinput_nx.h
++++ b/src/input/xinput_nx.h
+@@ -7,6 +7,10 @@
+ /* Indices into the Xbox analog-button array (XBOX_BUTTON_* order). */
+ enum { NX_XBOX_A, NX_XBOX_B, NX_XBOX_X, NX_XBOX_Y,
+        NX_XBOX_BLACK, NX_XBOX_WHITE, NX_XBOX_LT, NX_XBOX_RT };
++
++/* Initialize libnx HID and pad state on the application thread before any
++ * runtime worker can query XInput. Returns 0 if HID shared memory is absent. */
++int xbox_nx_input_init(void);
+ 
+ /* Fill the Xbox digital mask, the eight analog buttons and the four stick
+  * axes (LX, LY, RX, RY) for `port`. Returns 0 when nothing is connected. */

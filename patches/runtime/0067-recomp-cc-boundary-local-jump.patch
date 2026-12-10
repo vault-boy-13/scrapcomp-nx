@@ -1,0 +1,90 @@
+diff --git a/tools/disasm/functions.py b/tools/disasm/functions.py
+index 26813be..156d6e6 100644
+--- a/tools/disasm/functions.py
++++ b/tools/disasm/functions.py
+@@ -385,6 +385,7 @@ class FunctionDetector:
+                 cc_run_length = i - cc_start
+ 
+                 if cc_run_length >= config.MIN_CC_RUN and i < len(data):
++                    next_addr = va_start + i
+                     # Check what the CC run interrupts.
+                     #
+                     # A `ret` is the obvious terminator, but a tail call ends a
+@@ -406,13 +407,20 @@ class FunctionDetector:
+                     for check_offset in range(1, 8):
+                         check_addr = before_addr - check_offset
+                         insn = self.engine.get_instruction(check_addr)
+-                        if (insn and insn.end_address == before_addr
+-                                and (insn.is_ret or insn.is_jump)):
++                        if not insn or insn.end_address != before_addr:
++                            continue
++                        if insn.is_ret:
+                             found_ret = True
+                             break
++                        if insn.is_jump:
++                            # A jump straight over the CC byte(s) resumes at
++                            # the next instruction in the same function. The
++                            # CC run is not a function boundary in that case.
++                            if insn.jump_target != next_addr:
++                                found_ret = True
++                            break
+ 
+                     if found_ret:
+-                        next_addr = va_start + i
+                         if next_addr in self.engine.instructions:
+                             self._add_candidate(
+                                 next_addr,
+diff --git a/tools/disasm/test_cc_boundary.py b/tools/disasm/test_cc_boundary.py
+index bdfc4bc..535dbce 100644
+--- a/tools/disasm/test_cc_boundary.py
++++ b/tools/disasm/test_cc_boundary.py
+@@ -27,13 +27,15 @@ from tools.disasm.functions import FunctionDetector  # noqa: E402
+ 
+ 
+ class _Insn:
+-    def __init__(self, addr, size, mnemonic="mov", is_ret=False, is_jump=False):
++    def __init__(self, addr, size, mnemonic="mov", is_ret=False, is_jump=False,
++                 jump_target=None):
+         self.address = addr
+         self.size = size
+         self.end_address = addr + size
+         self.mnemonic = mnemonic
+         self.is_ret = is_ret
+         self.is_jump = is_jump
++        self.jump_target = jump_target
+ 
+ 
+ class _Section:
+@@ -56,7 +58,8 @@ class _Engine:
+         return self.instructions.get(addr)
+ 
+ 
+-def _run(terminator_mnemonic, terminator_size, is_ret, is_jump):
++def _run(terminator_mnemonic, terminator_size, is_ret, is_jump,
++         jump_target=None):
+     """Lay out <filler><terminator><int3 padding><next function> and detect."""
+     base = _Section.virtual_addr
+     term_at = 0x30
+@@ -69,7 +72,7 @@ def _run(terminator_mnemonic, terminator_size, is_ret, is_jump):
+ 
+     insns = [
+         _Insn(base + term_at, terminator_size, terminator_mnemonic,
+-              is_ret=is_ret, is_jump=is_jump),
++              is_ret=is_ret, is_jump=is_jump, jump_target=jump_target),
+         _Insn(base + next_at, 4),
+     ]
+ 
+@@ -99,6 +102,13 @@ def test_short_tail_call_before_padding_starts_a_function():
+     assert expected in found, f"{expected:#x} not in {[hex(a) for a in found]}"
+ 
+ 
++def test_jump_over_cc_padding_to_next_instruction_is_not_a_boundary():
++    base = _Section.virtual_addr
++    found, expected = _run("jmp", 2, is_ret=False, is_jump=True,
++                           jump_target=base + 0x40)
++    assert expected not in found, "split a function at a local jump-over-CC block"
++
++
+ def test_padding_after_ordinary_code_is_not_a_boundary():
+     # Padding that does not follow a terminator says nothing about where the
+     # next function starts; accepting it would split functions at random.

@@ -99,5 +99,11 @@
     "observed": true,
     "evidence": "Reached indirect call in run20261120T031909.395238Z; actual object vtable0x35FB10 slot+0xF0 at0x35FC00",
     "reason": "Independent method after complete prior switch table: RET1469E9, alignment1469EA, six DWORD targets1469EC..146A04 and twelve byte indices146A04..146A10. Bounded CFG ends146A8B with RET4."
+  },
+  {
+    "start": "0x0007B6A0",
+    "observed": true,
+    "evidence": "Switch run 20261205-city-exit-followup/level-exit-watch-20261205T055709Z reports unresolved indirect target 0x0007B6A0. Original XBE vtable 0x00347090 slot 13 at 0x003470C4 contains 0x0007B6A0; XBE .text bytes at the target begin 53 56 8B 74 24 0C.",
+    "reason": "Independent thiscall method begins exactly after sub_0007B660 ends via tail jump at 0x0007B69B. Bounded XBE disassembly reaches ret 4 at 0x0007B77E and INT3 alignment to the next vtable method at 0x0007B790. Runtime reached the exact vtable target, but codegen had no dispatch entry."
   }
 ]

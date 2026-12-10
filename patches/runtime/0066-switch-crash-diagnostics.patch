@@ -1,0 +1,65 @@
+diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
+--- a/src/platform/win32_compat.c
++++ b/src/platform/win32_compat.c
+@@ -1952,9 +1952,15 @@
+ VOID OutputDebugStringA(LPCSTR str)
+ {
+     if (str) fputs(str, stderr);
+ }
+ 
+-VOID ExitProcess(UINT exitCode) { exit((int)exitCode); }
++VOID ExitProcess(UINT exitCode)
++{
++    fprintf(stderr, "[EXIT] ExitProcess code=0x%08X (%u)\n",
++            (unsigned)exitCode, (unsigned)exitCode);
++    fflush(stderr);
++    exit((int)exitCode);
++}
+ 
+ BOOL IsDebuggerPresent(void)
+ {
+@@ -2134,10 +2140,12 @@
+ DWORD XInputGetState(DWORD idx, XINPUT_STATE *state)
+ { (void)idx; if (state) memset(state, 0, sizeof(*state)); return ERROR_DEVICE_NOT_CONNECTED; }
+ 
+ BOOL TerminateProcess(HANDLE process, UINT exitCode)
+ {
+-    (void)process;
++    fprintf(stderr, "[EXIT] TerminateProcess handle=%p code=0x%08X (%u)\n",
++            process, (unsigned)exitCode, (unsigned)exitCode);
++    fflush(stderr);
+     exit((int)exitCode);
+ }
+ 
+ VOID OutputDebugStringW(LPCWSTR str)
+diff --git a/src/kernel/kernel_thunks.c b/src/kernel/kernel_thunks.c
+--- a/src/kernel/kernel_thunks.c
++++ b/src/kernel/kernel_thunks.c
+@@ -22,8 +22,16 @@
+ #include <stdlib.h>
+ #include <stdarg.h>
+ #include <time.h>
++#if defined(_MSC_VER)
++#include <intrin.h>
++#define XBOX_NATIVE_RETURN_ADDRESS() _ReturnAddress()
++#else
++#define XBOX_NATIVE_RETURN_ADDRESS() __builtin_return_address(0)
++#endif
+ 
+ extern ptrdiff_t g_xbox_mem_offset;
++extern RECOMP_TLS uint32_t g_esp;
++extern RECOMP_TLS uint32_t g_xbox_kernel_caller;
+ 
+ /* ============================================================================
+  * Thunk Table Storage
+@@ -376,8 +384,9 @@
+ static void __stdcall xbox_unresolved_thunk(void)
+ {
+     xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THUNK,
+-        "Call to unresolved kernel thunk! Return address is on the stack.");
++        "Call to unresolved kernel thunk: native caller=%p guest caller=0x%08X guest esp=0x%08X",
++        XBOX_NATIVE_RETURN_ADDRESS(), g_xbox_kernel_caller, g_esp);
+ #ifdef _DEBUG
+     DebugBreak();
+ #endif
+ }

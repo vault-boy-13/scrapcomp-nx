@@ -6,7 +6,7 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "ecb6dbde52ff4410fa45ea58d9ea9f122a89dca2cee4bac36fb21b933b16459d",
+      "tree_sha256": "7d8168533ca654c40a013344155e4707c4556e42f9cbe5352138f421cfe198a7",
       "file_count": 451
     },
     "XboxXBE-Recomp": {
@@ -98,6 +98,9 @@
     "patches/runtime/0062-xmv-neon-mmx-transform.patch": "808512b4598856a071e708c8571f5e2d9e7a0fe9686b5f744d0bc8cac32ddbec",
     "patches/runtime/0063-switch-audio-low-queue-deadline.patch": "e3928b61629e98258152433d4ec5a2e706a87cdf4c29cf897ad53514b06a4bc7",
     "patches/runtime/0064-deko-cache-short3-bounds.patch": "0ea905c04f8ddf00e4148929ec9fe6d41bb99e981aafb87a5bd06631d8245626",
+    "patches/runtime/0065-switch-hid-input-init-order.patch": "c2cc3f1fca4272c90728763b7683c8d7afc23fa4c1877afa719dae0653e8c173",
+    "patches/runtime/0066-switch-crash-diagnostics.patch": "156ad34b112ad34bd309533521da006b3caaa227e205c6ff068ed2300eab8aee",
+    "patches/runtime/0067-recomp-cc-boundary-local-jump.patch": "d4fe8a7081d263470be8f112522c7b861b0dfcf819f030a77bb21956bd57538d",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
     "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",

@@ -18,11 +18,16 @@ from game_switch import BUILD, ROOT, STEM, build_inputs, ws
 
 REFERENCE = ROOT / 'runs/switch/20261210-stock-heavy/20261210T195013Z/scene.jpg'
 RUNS = ROOT / 'runs/switch/performance'
-FRAME_HEADER = 8
+FRAME_HEADERS = (8, 16, 24)
 FRAME = struct.Struct('<QQIIIHH')
 TICKS_PER_SECOND = 19_200_000
 READ_LIMIT = 4096
 NO_ALPHA_FILE = 'deko-fragments-no-alpha.bin'
+STOCK_CLOCKS = {'cpuHz': 1_020_000_000, 'gpuHz': 307_200_000, 'emcHz': 1_331_200_000}
+
+
+class ClockMismatch(RuntimeError):
+    pass
 
 
 def read_json(path):
@@ -177,13 +182,13 @@ def locate_buffer(host, nro, symbol, active):
 
 
 def read_records(host, address, size, first, last):
-    capacity, remainder = divmod(size - FRAME_HEADER, FRAME.size)
-    if remainder or not 1 <= last - first < capacity or first == 0:
+    capacity, header = divmod(size, FRAME.size)
+    if header not in FRAME_HEADERS or not 1 <= last - first < capacity or first == 0:
         raise RuntimeError(f'Frame counter stalled or exceeded timing retention: {first} → {last}')
     while first <= last:
         slot = (first - 1) % capacity
         count = min(last - first + 1, capacity - slot, READ_LIMIT // FRAME.size)
-        data = peek(host, address + FRAME_HEADER + slot * FRAME.size, count * FRAME.size)
+        data = peek(host, address + header + slot * FRAME.size, count * FRAME.size)
         for record in FRAME.iter_unpack(data):
             if record[2] != first:
                 raise RuntimeError('Timing records changed during capture')
@@ -217,24 +222,41 @@ def summarize(records, wall_seconds):
     }
 
 
-def measure(host, out, nro, symbol, active, seconds):
+def wait_for_clocks(host, active, expected):
+    deadline = time.monotonic() + 45
+    while True:
+        telemetry = get(host, '/telemetry')
+        if telemetry['process'] != active:
+            raise RuntimeError('The game exited before the timed window')
+        if expected is None or telemetry['clocks'] == expected:
+            return telemetry
+        if time.monotonic() >= deadline:
+            raise ClockMismatch(f'Stock handheld clocks did not settle: {telemetry["clocks"]}')
+        time.sleep(3)
+
+
+def measure(host, out, nro, symbol, active, seconds, expected_clocks=None):
+    wait_for_clocks(host, active, expected_clocks)
     address = locate_buffer(host, nro, symbol, active)
-    initial = get(host, '/telemetry')
-    if initial['process'] != active:
-        raise RuntimeError('The game exited before the timed window')
+    initial = wait_for_clocks(host, active, expected_clocks)
     before = scene.request(host, '/screenshot')
     (out / 'before.jpg').write_bytes(before)
-    start, no_alpha_before = struct.unpack('<II', peek(host, address, FRAME_HEADER))
+    header = symbol[1] % FRAME.size
+    if header not in FRAME_HEADERS:
+        raise RuntimeError(f'Unsupported frame timing header size: {header}')
+    counters = struct.Struct('<' + 'I' * (header // 4))
+    start, no_alpha_before, *before_counters = counters.unpack(peek(host, address, header))
+    print(f'Measuring {seconds:g} s on PID {active["pid"]}.', flush=True)
     now = time.monotonic()
     time.sleep(seconds)
-    stop, no_alpha_after = struct.unpack('<II', peek(host, address, FRAME_HEADER))
+    stop, no_alpha_after, *after_counters = counters.unpack(peek(host, address, header))
     elapsed = time.monotonic() - now
     final = get(host, '/telemetry')
     save_json(out / 'telemetry.json', {'start': initial, 'end': final})
     if final['process'] != active:
         raise RuntimeError('The game exited during the timed window')
     if final['clocks'] != initial['clocks']:
-        raise RuntimeError('Switch clocks changed during the timed window')
+        raise ClockMismatch('Switch clocks changed during the timed window')
     records = list(read_records(host, address, symbol[1], start, stop))
     save_json(out / 'frames.json', records)
     after = scene.request(host, '/screenshot')
@@ -243,13 +265,19 @@ def measure(host, out, nro, symbol, active, seconds):
              if scene.edge_smear(scene.gray(image))]
     metrics = summarize(records, elapsed)
     metrics['no_alpha_draws_per_frame'] = ((no_alpha_after - no_alpha_before) & 0xFFFFFFFF) / metrics['frames']
+    if after_counters:
+        metrics['depth_only_draws_per_frame'] = ((after_counters[0] - before_counters[0]) & 0xFFFFFFFF) / metrics['frames']
+        metrics['unchanged_state_skips_per_frame'] = ((after_counters[1] - before_counters[1]) & 0xFFFFFFFF) / metrics['frames']
+    if len(before_counters) >= 3:
+        metrics['shadow_pairs_per_frame'] = ((after_counters[2] - before_counters[2]) & 0xFFFFFFFF) / metrics['frames']
+        metrics['shadow_queued_per_frame'] = ((after_counters[3] - before_counters[3]) & 0xFFFFFFFF) / metrics['frames']
     return {'metrics': metrics, 'clocks': final['clocks'],
             'process': active, 'edge_smear': smear,
             'check': 'repeat_edge_smear' if len(smear) == 2 else 'passed'}
 
 
 def previous_comparable(out, report):
-    if report['route'] != 'continue' or report['check'] != 'passed':
+    if report['check'] != 'passed':
         return None
     current = report['metrics']
     # Check architectural landmarks to either side of the animated actors
@@ -261,7 +289,7 @@ def previous_comparable(out, report):
             baseline = read_json(path)
         except (OSError, ValueError):
             continue
-        if (baseline['route'] != 'continue' or baseline['check'] != 'passed'
+        if (baseline['check'] != 'passed'
                 or baseline['nro_sha256'] == report['nro_sha256']
                 or baseline['shader_sha256'] != report['shader_sha256']
                 or baseline['clocks'] != report['clocks']):
@@ -304,6 +332,7 @@ def run(args, out):
     if args.live and (changed or not active['running']):
         raise RuntimeError('--live requires the selected NRO already running on Switch')
     launch = changed or no_alpha_changed or args.restart or not active['running']
+    navigate = launch or args.continue_menu
     if launch and active['running']:
         close_game(host, active, args.references, out)
     if no_alpha_changed:
@@ -315,7 +344,7 @@ def run(args, out):
     shaders = file_hash(host, 'deko-shaders.bin')
     save_json(out / 'artifacts.json', {'nro': installed, 'elf_sha256': manifest['outputs'][STEM + '.elf'],
                                      'shaders': shaders, 'no_alpha_shaders': no_alpha_receipt})
-    if launch:
+    if navigate:
         scene.SCREENS['scene'] = (args.scene_reference, (256, 16, 292, 43), 0.60)
         if scene.run(host, args.references, out, 0, False):
             raise RuntimeError('The Continue scene failed its startup check')
@@ -323,11 +352,10 @@ def run(args, out):
         time.sleep(args.settle)
     if not active['running'] or active['titleId'] != scene.TITLE:
         raise RuntimeError('Scrapland is no longer active')
-    print(f'Measuring {args.seconds:g} s on PID {active["pid"]}.', flush=True)
-    report = measure(host, out, nro, symbol, active, args.seconds)
+    report = measure(host, out, nro, symbol, active, args.seconds, STOCK_CLOCKS if args.stock else None)
     report.update(nro_sha256=expected, shader_sha256=shaders['hash'],
                   no_alpha_shader_sha256=no_alpha_receipt['hash'] if no_alpha_receipt else None,
-                  route='continue' if launch else 'live')
+                  route='continue' if navigate else 'live')
     report['baseline'] = previous_comparable(out, report)
     save_json(out / 'report.json', report)
     print(json.dumps(report, indent=2), flush=True)
@@ -343,9 +371,12 @@ def main():
     parser.add_argument('--no-alpha-shaders', type=Path, help='Deploy a compiled no-alpha shader library')
     parser.add_argument('--seconds', type=float, default=12)
     parser.add_argument('--settle', type=float, default=5)
+    parser.add_argument('--stock', action='store_true', help='Accept only 1020/307.2/1331.2 MHz handheld clocks')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--live', action='store_true', help='Measure the running NRO without building or sending input')
     mode.add_argument('--restart', action='store_true', help='Reload Continue even if the NRO already matches')
+    mode.add_argument('--continue', dest='continue_menu', action='store_true',
+                      help='Resume navigating the active title or menu to Continue')
     args = parser.parse_args()
     if not 3 <= args.seconds <= 15 or not 0 <= args.settle <= 30:
         parser.error('Use 3–15 seconds for the sample and 0–30 seconds to settle')
@@ -367,7 +398,7 @@ def main():
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         (out / 'error.txt').write_text(str(error), encoding='utf-8')
         print(str(error), file=sys.stderr, flush=True)
-        if (out / 'artifacts.json').exists():
+        if (out / 'artifacts.json').exists() and not isinstance(error, ClockMismatch):
             scene.collect_failure(args.host, out)
         return 1
 

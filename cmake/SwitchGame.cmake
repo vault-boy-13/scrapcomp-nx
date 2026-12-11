@@ -19,9 +19,24 @@ if(NOT SCRAP_SWITCH_GAME_SOURCES)
     message(FATAL_ERROR "No generated Scrapland sources")
 endif()
 
+set(depth_vertex_shader "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/nv2a_depth.vert")
+set(depth_vertex_object "${CMAKE_CURRENT_BINARY_DIR}/nv2a_depth_vert.o")
+set(depth_vertex_compiler "${_dkp_posix}/tools/bin/uam.exe")
+add_custom_command(OUTPUT "${depth_vertex_object}"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/nv2a_depth_vert.dksh"
+    COMMAND "${depth_vertex_compiler}" -s vert -o nv2a_depth_vert.dksh "${depth_vertex_shader}"
+    COMMAND "${CMAKE_OBJCOPY}" -I binary -O elf64-littleaarch64 -B aarch64
+        --rename-section .data=.rodata,alloc,load,readonly,data,contents
+        nv2a_depth_vert.dksh "${depth_vertex_object}"
+    DEPENDS "${depth_vertex_shader}" "${depth_vertex_compiler}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    VERBATIM)
+set_source_files_properties("${depth_vertex_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+
 add_executable(scrapcomp_switch
     src/platform/switch/main.c
     src/platform/switch/diagnostics.c
+    src/platform/switch/hitch_trace.c
     src/platform/switch/nv2a_capture.c
     src/platform/switch/nv2a_deko.c
     src/runtime/nv2a_deko_shader.c
@@ -30,6 +45,7 @@ add_executable(scrapcomp_switch
     src/runtime/cpu_identity.c
     src/runtime/d3d_hooks.c
     src/runtime/pvideo.c
+    "${depth_vertex_object}"
     "${SCRAP_GENERATED_DIR}/switch-strict/unresolved.c"
     ${SCRAP_SWITCH_GAME_SOURCES})
 set_property(SOURCE ${SCRAP_SWITCH_GAME_SOURCES} APPEND PROPERTY
@@ -57,7 +73,9 @@ endif()
 target_include_directories(scrapcomp_switch PRIVATE
     "${SCRAP_GENERATED_DIR}/switch-strict" "${SCRAP_SWITCH_C}" "${XR}/src/nv2a_gl")
 set_property(SOURCE src/platform/switch/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${XR}/src/apu")
-target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map")
+target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map"
+    "-Wl,--wrap=xbox_NtReadFile" "-Wl,--wrap=nv2a_pb_scan"
+    "-Wl,--wrap=WaitForSingleObject" "-Wl,--wrap=WaitForMultipleObjects")
 target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau deko3dd nx m)
 option(SCRAP_SWITCH_NATIVE_XMV "Use the native WMV2 codec for Scrapland XMV playback" OFF)
 if(SCRAP_SWITCH_NATIVE_XMV)

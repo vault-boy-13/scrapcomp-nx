@@ -11,6 +11,7 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "firmware_observer.h"
+#include "hitch_trace.h"
 #include "kernel.h"
 #include "nv2a_gl.h"
 #include "nv2a_deko.h"
@@ -177,6 +178,8 @@ static int configure_diagnostics(void)
         "RECOMP_DEKO_PACKED_CMP", "RECOMP_DEKO_DIRECT_INDICES",
         "RECOMP_DEKO_GATHER_IN_UPLOAD", "RECOMP_DEKO_DRAW_OPTIMIZATIONS",
         "RECOMP_DEKO_ORBIT_TRACE",
+        "RECOMP_DEKO_TEXTURE_TABLE", "RECOMP_HITCH_TRACE",
+        "RECOMP_GIL_EAGER",
     };
     FILE *file = fopen(DIAGNOSTICS_FILE, "r");
     if (!file) {
@@ -235,6 +238,7 @@ static int game_main(void)
     /* Periodic runtime summaries do synchronous SD writes on guest threads. */
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
         setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1) ||
+        (use_deko && setenv("RECOMP_GIL_EAGER", "1", 0)) ||
         setenv("RECOMP_NV2A_TRACE", "0", 0) || setenv("RECOMP_QUIET", "1", 0)) {
         perror("[BOOT] setenv");
         return 3;
@@ -303,6 +307,7 @@ static int game_main(void)
 static void *game_thread(void *arg)
 {
     xbox_nx_spread_thread();
+    scrap_hitch_register_game_thread();
     *(int *)arg = game_main();
     return NULL;
 }

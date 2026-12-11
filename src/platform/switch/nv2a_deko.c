@@ -16,10 +16,11 @@
 
 #define SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders.bin"
 #define USAGE_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders-usage.bin"
+#define NO_ALPHA_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-fragments-no-alpha.bin"
 #define MISSED_FILE "sdmc:/switch/scrapcomp-nx/diag/deko-missing.nvpc"
 enum {
     SCREEN_W = 1280, SCREEN_H = 720, ARENA_BYTES = 32 * 1024 * 1024,
-    COMMAND_BYTES = 512 * 1024, CODE_BYTES = 8 * 1024 * 1024, IN_FLIGHT = 2,
+    COMMAND_BYTES = 512 * 1024, CODE_BYTES = 8 * 1024 * 1024, IN_FLIGHT = 3,
     MAX_SURFACES = 192, MAX_PROGRAMS = 4096, MAX_TEXTURES = 512,
     TEXTURE_BUDGET = 80 * 1024 * 1024,
 };
@@ -35,8 +36,13 @@ typedef struct {
     uint32_t va;
 } Target;
 typedef struct {
+    Target items[MAX_SURFACES];
+    unsigned count;
+} TargetList;
+typedef struct {
     uint64_t id;
     DkShader vertex, fragment;
+    const DkShader *fragment_no_alpha;
     uint16_t inputs, const_rows;
 } Program;
 typedef struct {
@@ -93,9 +99,11 @@ static struct {
 static unsigned slice;
 static uint32_t cursor, recorded;
 static Image scanout[2], video;
-static Target colors[MAX_SURFACES], depths[MAX_SURFACES];
+static TargetList colors, depths;
 static Image feedback_images[4];
 static CachedTexture textures[MAX_TEXTURES];
+enum { TEXTURE_HINT_BITS = 8 };
+static CachedTexture *texture_hints[1u << TEXTURE_HINT_BITS];
 static uint32_t texture_bytes;
 static Image *last_color;
 static uint32_t last_aa_x = 1, last_aa_y = 1;
@@ -104,16 +112,34 @@ static struct {
 } last_clear;
 static Program programs[MAX_PROGRAMS];
 static unsigned program_count, drawn, flips, seen_video;
-static unsigned submissions, texture_uploads;
+static unsigned submissions, texture_uploads, no_alpha_draws;
 static uint64_t wait_ticks, uploaded_bytes;
+enum { FRAME_TIMING_CAPACITY = 1024 };
+typedef struct {
+    uint64_t ticks, fence_ticks;
+    uint32_t sequence, draws, submits;
+    uint16_t width, height;
+} FrameTiming;
+_Static_assert(sizeof(FrameTiming) == 32, "Frame timing record layout");
+/* Kept in RAM for the host runner. Publish only after writing the entry. */
+static volatile struct {
+    uint32_t latest, no_alpha_draws;
+    FrameTiming records[FRAME_TIMING_CAPACITY];
+} deko_frame_timings;
 static unsigned dump_interval;
 static bool trace_transfers;
 static unsigned sync_io_after;
 static bool decode_bc;
 static bool profile_render, reuse_state, compact_vertices;
 static const Program *bound_program;
+static const DkShader *bound_fragment;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
+typedef struct {
+    uint32_t write_mask, blend_enable, blend_op, blend_src, blend_dst, blend_color;
+} DrawColorState;
+static DrawColorState bound_draw_color;
+static bool bound_draw_color_valid;
 enum { DRAW_INPUT_USAGE = 1, DRAW_REUSE_BINDINGS = 2, DRAW_UINT16 = 4,
        DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16, DRAW_SHORT3_BOUNDS = 32,
        DRAW_GPU_CLIP_SHORT3 = 128, DRAW_CACHE_BOUNDS = 256,
@@ -353,8 +379,10 @@ static void submit(void)
     dkCmdBufAddMemory(commands, command_memory, slice * COMMAND_BYTES, COMMAND_BYTES);
     cursor = recorded = 0;
     bound_program = NULL;
+    bound_fragment = NULL;
     bound_color = bound_depth = 0;
     bound_layout = false;
+    bound_draw_color_valid = false;
     compact_binding.valid = current_attributes.valid = texture_binding.valid = false;
     vertex_constants.valid = false;
 }
@@ -425,10 +453,10 @@ static void bind_vertex_constants(const Nv2aRawBatch *batch, const Program *prog
     dkCmdBufBindUniformBuffer(commands, DkStage_Vertex, 6, vertex_constants.address, padded);
 }
 
-static Image *find(Target *list, uint32_t va)
+static Image *find(TargetList *list, uint32_t va)
 {
-    for (unsigned i = 0; i < MAX_SURFACES; ++i)
-        if (list[i].image.memory && list[i].va == va) return &list[i].image;
+    for (unsigned i = 0; i < list->count; ++i)
+        if (list->items[i].va == va) return &list->items[i].image;
     return NULL;
 }
 
@@ -453,14 +481,14 @@ static void copy_pixels(Image *image, DkGpuAddr src)
     }
 }
 
-static Image *target_get(Target *list, uint32_t va, uint32_t w, uint32_t h, DkImageFormat format)
+static Image *target_get(TargetList *list, uint32_t va, uint32_t w, uint32_t h, DkImageFormat format)
 {
     Image *existing = find(list, va);
     if (existing && existing->format != format)
         fail("guest surface format changed at the same address", va);
     if (existing && existing->width >= w && existing->height >= h) return existing;
     if (!w || !h || w > 2048 || h > 2048) fail("invalid surface extent", va);
-    bool color = list == colors;
+    bool color = list == &colors;
     Image replacement = make_image(w, h, format, DkImageFlags_UsageRender |
                                     (color ? DkImageFlags_Usage2DEngine : 0));
     if (existing) {
@@ -481,18 +509,17 @@ static Image *target_get(Target *list, uint32_t va, uint32_t w, uint32_t h, DkIm
         *existing = replacement;
         return existing;
     }
-    for (unsigned i = 0; i < MAX_SURFACES; ++i) {
-        if (!list[i].image.memory) {
-            list[i] = (Target){replacement, va};
-            return &list[i].image;
-        }
-    }
-    fail("surface table exhausted", va);
+    if (list->count == MAX_SURFACES) fail("surface table exhausted", va);
+    Target *target = &list->items[list->count++];
+    *target = (Target){replacement, va};
+    return &target->image;
 }
 
 static void load_shader(FILE *file, DkShader *shader, uint32_t size, uint32_t *at)
 {
-    if (size < 32 || size > CODE_BYTES - *at - DK_SHADER_CODE_UNUSABLE_SIZE)
+    const uint32_t end = CODE_BYTES - DK_SHADER_CODE_UNUSABLE_SIZE;
+    if (*at > end || size < 32 || size > end - *at ||
+        align_up(size, DK_SHADER_CODE_ALIGNMENT) > end - *at)
         fail("invalid shader size or code arena exhausted", size);
     void *data = malloc(size);
     if (!data || fread(data, 1, size, file) != size || memcmp(data, "DKSH", 4))
@@ -532,6 +559,49 @@ void scrap_deko_check_library(void)
     fclose(open_library(&count));
 }
 
+static Program *find_program(uint64_t id)
+{
+    unsigned lo = 0, hi = program_count;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (programs[mid].id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < program_count && programs[lo].id == id ? &programs[lo] : NULL;
+}
+
+static void load_no_alpha_fragments(uint32_t *at)
+{
+    FILE *file = fopen(NO_ALPHA_SHADER_FILE, "rb");
+    if (!file) return;
+    uint32_t header[2];
+    if (fread(header, sizeof header, 1, file) != 1 || header[0] != 0x314f4453 ||
+        !header[1] || header[1] > MAX_PROGRAMS)
+        fail("invalid no-alpha shader directory", 0);
+    DkShader *shaders = calloc(header[1], sizeof *shaders);
+    if (!shaders) fail("no-alpha shader allocation failed", header[1]);
+    unsigned remaining = MAX_PROGRAMS, matched = 0;
+    for (unsigned i = 0; i < header[1]; ++i) {
+        uint32_t group[2];
+        if (fread(group, sizeof group, 1, file) != 1 || !group[0] || group[0] > remaining)
+            fail("invalid no-alpha shader group", i);
+        remaining -= group[0];
+        for (unsigned j = 0; j < group[0]; ++j) {
+            uint64_t id;
+            if (fread(&id, sizeof id, 1, file) != 1) fail("truncated no-alpha shader group", i);
+            Program *program = find_program(id);
+            if (program) {
+                if (program->fragment_no_alpha) fail("duplicate no-alpha shader", i);
+                program->fragment_no_alpha = &shaders[i];
+                ++matched;
+            }
+        }
+        load_shader(file, &shaders[i], group[1], at);
+    }
+    if (fgetc(file) != EOF || ferror(file) || fclose(file)) fail("invalid no-alpha shader tail", 0);
+    fprintf(stderr, "[DEKO3D] no-alpha fragments for %u/%u programs\n", matched, program_count);
+}
+
 static void load_programs(void)
 {
     uint32_t count;
@@ -557,6 +627,7 @@ static void load_programs(void)
         load_shader(file, &p->fragment, sizes[1], &at);
     }
     if (fgetc(file) != EOF || ferror(file) || fclose(file)) fail("invalid shader library tail", 0);
+    load_no_alpha_fragments(&at);
     fprintf(stderr, "[DEKO3D] %u programs, %u bytes of code\n", program_count, at);
 }
 
@@ -614,13 +685,8 @@ static Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
     if (b->xform == 2 && (!b->vp_program || b->vp_slots > SCRAP_VP_MAX || b->vp_start >= b->vp_slots))
         fail("invalid vertex program", b->vp_start);
     uint64_t id = scrap_nv2a_shader_id(key, b->xform, b->vp_program, b->vp_start, b->vp_slots);
-    unsigned lo = 0, hi = program_count;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        if (programs[mid].id < id) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < program_count && programs[lo].id == id) return &programs[lo];
+    Program *program = find_program(id);
+    if (program) return program;
     ScrapNvpc missing = {.magic = SCRAP_NVPC_MAGIC, .xform = b->xform == 2 ? 2 : 1, .pixel = *key};
     if (b->xform == 2) {
         missing.start = b->vp_start;
@@ -656,7 +722,11 @@ static void bind_target(const Image *color, const Image *depth)
 {
     DkGpuAddr color_addr = dkImageGetGpuAddr(&color->image);
     DkGpuAddr depth_addr = depth ? dkImageGetGpuAddr(&depth->image) : 0;
-    if (reuse_state && bound_color == color_addr && bound_depth == depth_addr) return;
+    if (bound_color == color_addr && bound_depth == depth_addr) {
+        if (reuse_state) return;
+    } else {
+        bound_draw_color_valid = false;
+    }
     bound_color = color_addr;
     bound_depth = depth_addr;
     ++target_binds;
@@ -681,17 +751,24 @@ static void present(Image *image, uint32_t w, uint32_t h)
     if (profile_render) acquire_ticks += armGetSystemTick() - t0;
     if (slot < 0 || slot >= 2) fail("failed acquiring swapchain image", slot);
     Image *out = &scanout[slot];
-    bind_target(out, NULL);
-    DkScissor screen = full(out);
-    dkCmdBufSetScissors(commands, 0, &screen, 1);
-    dkCmdBufClearColorFloat(commands, 0, DkColorMask_RGBA, 0, 0, 0, 1);
+    DkImageRect to = {.width = SCREEN_W, .height = SCREEN_H, .depth = 1};
     if (image) {
         if (xbox_video_widescreen() && (uint64_t)w * 2 < (uint64_t)h * 3)
             w = h * 16 / 9;
         uint32_t dw = SCREEN_W, dh = SCREEN_W * h / w;
         if (dh > SCREEN_H) { dh = SCREEN_H; dw = SCREEN_H * w / h; }
+        to = (DkImageRect){(SCREEN_W - dw) / 2, (SCREEN_H - dh) / 2, 0, dw, dh, 1};
+    }
+    /* A full-screen 2D copy overwrites every pixel. Clear only when the
+     * frame leaves a border or has no source image. */
+    if (!image || to.width != SCREEN_W || to.height != SCREEN_H) {
+        bind_target(out, NULL);
+        DkScissor screen = full(out);
+        dkCmdBufSetScissors(commands, 0, &screen, 1);
+        dkCmdBufClearColorFloat(commands, 0, DkColorMask_RGBA, 0, 0, 0, 1);
+    }
+    if (image) {
         DkImageRect from = {0, 0, 0, image->width, image->height, 1};
-        DkImageRect to = {(SCREEN_W - dw) / 2, (SCREEN_H - dh) / 2, 0, dw, dh, 1};
         DkImageView src, dst;
         dkImageViewDefaults(&src, &image->image);
         dkImageViewDefaults(&dst, &out->image);
@@ -787,6 +864,15 @@ static void flip(void)
     if (!last_color && seen_video) return;
     present(last_color, last_color ? last_color->width / last_aa_x : SCREEN_W,
             last_color ? last_color->height / last_aa_y : SCREEN_H);
+    uint32_t sequence = deko_frame_timings.latest + 1;
+    deko_frame_timings.records[(sequence - 1) % FRAME_TIMING_CAPACITY] = (FrameTiming){
+        .ticks = armGetSystemTick(), .fence_ticks = wait_ticks, .sequence = sequence,
+        .draws = drawn, .submits = submissions,
+        .width = last_color ? last_color->width : SCREEN_W,
+        .height = last_color ? last_color->height : SCREEN_H,
+    };
+    deko_frame_timings.no_alpha_draws = no_alpha_draws;
+    deko_frame_timings.latest = sequence;
     orbit_trace_flip();
     if (last_color && drawn && dump_interval && flips % dump_interval == 0)
         dump_surface(last_color);
@@ -863,10 +949,10 @@ static Image *render_target(const Nv2aSurface *surface, uint32_t zeta, uint32_t 
         fail("unsupported render-target pixel size", surface->bytes_per_pixel);
     uint32_t w = surface->pitch / 4, h = surface->clip_y + surface->height;
     if (w < surface->clip_x + surface->width) w = surface->clip_x + surface->width;
-    Image *color = target_get(colors, surface->color_va, w, h, DkImageFormat_BGRA8_Unorm);
-    Image *known = zeta ? find(depths, zeta) : NULL;
+    Image *color = target_get(&colors, surface->color_va, w, h, DkImageFormat_BGRA8_Unorm);
+    Image *known = zeta && !zmax ? find(&depths, zeta) : NULL;
     DkImageFormat zformat = zmax == 65535 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
-    *depth = zeta ? target_get(depths, zeta, color->width, color->height,
+    *depth = zeta ? target_get(&depths, zeta, color->width, color->height,
                      zmax ? zformat : known ? known->format : DkImageFormat_Z24S8) : NULL;
     last_color = color;
     last_aa_x = surface->aa_sx ? surface->aa_sx : 1;
@@ -900,6 +986,7 @@ static void clear(const Nv2aSurface *surface, const Nv2aRenderState *rs,
             scissor = (DkScissor){left, top, right - left, bottom - top};
     }
     dkCmdBufSetScissors(commands, 0, &scissor, 1);
+    bound_draw_color_valid = false;
     if (flags & 0xf0) {
         float value[4];
         argb(color_value, value);
@@ -966,6 +1053,48 @@ static DkCompareOp compare(uint32_t value, DkCompareOp default_op)
     fail("unsupported depth/stencil comparison", value);
 }
 
+static void bind_draw_color_state(const uint32_t *r)
+{
+    uint32_t mask = r[0x358 / 4];
+    DrawColorState state = {
+        .write_mask = ((mask >> 16) & 1) | ((mask >> 7) & 2) |
+                      ((mask << 2) & 4) | ((mask >> 21) & 8),
+        .blend_enable = r[0x304 / 4] != 0,
+    };
+    if (state.blend_enable) {
+        state.blend_op = r[0x350 / 4];
+        state.blend_src = r[0x344 / 4];
+        state.blend_dst = r[0x348 / 4];
+        state.blend_color = r[0x34c / 4];
+    }
+    if (bound_draw_color_valid && !memcmp(&bound_draw_color, &state, sizeof state))
+        return;
+
+    DkColorState color;
+    dkColorStateDefaults(&color);
+    color.blendEnableMask = state.blend_enable;
+    dkCmdBufBindColorState(commands, &color);
+    if (state.blend_enable) {
+        DkBlendState blend;
+        dkBlendStateDefaults(&blend);
+        DkBlendOp op = blend_op(state.blend_op);
+        DkBlendFactor src = blend_factor(state.blend_src);
+        DkBlendFactor dst = blend_factor(state.blend_dst);
+        dkBlendStateSetOps(&blend, op, op);
+        dkBlendStateSetFactors(&blend, src, dst, src, dst);
+        dkCmdBufBindBlendState(commands, 0, &blend);
+        float value[4];
+        argb(state.blend_color, value);
+        dkCmdBufSetBlendConst(commands, value[0], value[1], value[2], value[3]);
+    }
+    DkColorWriteState write;
+    dkColorWriteStateDefaults(&write);
+    dkColorWriteStateSetMask(&write, 0, state.write_mask);
+    dkCmdBufBindColorWriteState(commands, &write);
+    bound_draw_color = state;
+    bound_draw_color_valid = true;
+}
+
 static void draw_state(const Nv2aRawBatch *b, const Image *color, const Image *depth)
 {
     const uint32_t *r = b->regs;
@@ -977,28 +1106,7 @@ static void draw_state(const Nv2aRawBatch *b, const Image *color, const Image *d
                       face == 0x408 ? DkFace_FrontAndBack : DkFace_Back;
     raster.frontFace = r[0x3a0 / 4] == 0x901 ? DkFrontFace_CCW : DkFrontFace_CW;
     dkCmdBufBindRasterizerState(commands, &raster);
-    DkColorState cs;
-    dkColorStateDefaults(&cs);
-    cs.blendEnableMask = r[0x304 / 4] != 0;
-    dkCmdBufBindColorState(commands, &cs);
-    if (cs.blendEnableMask) {
-        DkBlendState bs;
-        dkBlendStateDefaults(&bs);
-        DkBlendOp op = blend_op(r[0x350 / 4]);
-        DkBlendFactor src = blend_factor(r[0x344 / 4]), dst = blend_factor(r[0x348 / 4]);
-        dkBlendStateSetOps(&bs, op, op);
-        dkBlendStateSetFactors(&bs, src, dst, src, dst);
-        dkCmdBufBindBlendState(commands, 0, &bs);
-        float value[4];
-        argb(r[0x34c / 4], value);
-        dkCmdBufSetBlendConst(commands, value[0], value[1], value[2], value[3]);
-    }
-    DkColorWriteState write;
-    dkColorWriteStateDefaults(&write);
-    uint32_t mask = r[0x358 / 4];
-    dkColorWriteStateSetMask(&write, 0, ((mask >> 16) & 1) | ((mask >> 7) & 2) |
-                            ((mask << 2) & 4) | ((mask >> 21) & 8));
-    dkCmdBufBindColorWriteState(commands, &write);
+    bind_draw_color_state(r);
     DkDepthStencilState ds;
     dkDepthStencilStateDefaults(&ds);
     ds.depthTestEnable = depth && r[0x30c / 4];
@@ -1092,27 +1200,42 @@ static CachedTexture *texture_victim(void)
     return victim;
 }
 
+static bool texture_matches(const CachedTexture *texture, const Nv2aTexture *source)
+{
+    const Nv2aTexture *key = &texture->source;
+    return texture->image.memory && key->offset == source->offset && key->color == source->color &&
+           key->pitch == source->pitch && key->width == source->width && key->height == source->height;
+}
+
 static void cache_texture(TextureStage *stage, DkImageFormat format)
 {
     const Nv2aTexture *s = &stage->source;
+    /* A hint can outlive an eviction. Always check the full image key and
+     * run the existing per-frame content check on a hit. */
+    const uint32_t bucket = ((s->offset >> 2) * 0x9e3779b1u) >> (32 - TEXTURE_HINT_BITS);
+    CachedTexture **hint = &texture_hints[bucket];
+    CachedTexture *match = *hint;
     CachedTexture *slot = NULL;
-    for (unsigned i = 0; i < MAX_TEXTURES; ++i) {
-        CachedTexture *t = &textures[i];
-        if (!t->image.memory) {
-            if (!slot) slot = t;
-            continue;
+    if (!match || !texture_matches(match, s)) {
+        match = NULL;
+        for (unsigned i = 0; i < MAX_TEXTURES; ++i) {
+            CachedTexture *t = &textures[i];
+            if (texture_matches(t, s)) {
+                match = t;
+                break;
+            }
+            if (!t->image.memory && !slot) slot = t;
         }
-        const Nv2aTexture *key = &t->source;
-        if (key->offset != s->offset || key->color != s->color || key->pitch != s->pitch ||
-            key->width != s->width || key->height != s->height)
-            continue;
-        stage->image = &t->image;
-        t->last_draw = drawn + 1;
-        if (t->checked_frame != flips) {
+    }
+    if (match) {
+        *hint = match;
+        stage->image = &match->image;
+        match->last_draw = drawn + 1;
+        if (match->checked_frame != flips) {
             uint32_t hash = texture_hash(s->offset, texture_source_size(stage));
-            stage->upload = t->hash != hash;
-            t->hash = hash;
-            t->checked_frame = flips;
+            stage->upload = match->hash != hash;
+            match->hash = hash;
+            match->checked_frame = flips;
         }
         return;
     }
@@ -1122,6 +1245,7 @@ static void cache_texture(TextureStage *stage, DkImageFormat format)
     texture_bytes += image.size;
     *slot = (CachedTexture){image, *s, drawn + 1, flips,
                            texture_hash(s->offset, texture_source_size(stage))};
+    *hint = slot;
     stage->image = &slot->image;
     stage->upload = true;
 }
@@ -1141,7 +1265,7 @@ static TextureStage prepare_texture(const Nv2aRawBatch *b, unsigned i, uint32_t 
     stage.source = (Nv2aTexture){.offset = b->tex_va[i], .width = w, .height = h,
          .pitch = pitch, .color = format, .addr_u = r[2] & 15, .addr_v = (r[2] >> 8) & 15};
     stage.filter = r[5];
-    Image *rt = find(colors, b->tex_va[i]);
+    Image *rt = find(&colors, b->tex_va[i]);
     if (rt) {
         stage.render_target = true;
         stage.feedback = rt == target;
@@ -1206,6 +1330,7 @@ static void bind_textures(TextureStage *stages, const Image *target, FragmentUni
             DkImageRect rect = {0, 0, 0, target->width, target->height, 1};
             dkCmdBufBarrier(commands, DkBarrier_Full, 0);
             dkCmdBufBlitImage(commands, &source, &rect, &view, &rect, 0, 0);
+            bound_draw_color_valid = false;
         }
         if (t->source.pitch) {
             uniforms->scale[i][0] = 1.0f / t->source.width;
@@ -1541,15 +1666,20 @@ static void draw(const Nv2aRawBatch *b)
     uint64_t texture_ticks = trace ? armGetSystemTick() - texture_start : 0;
     reserve(vertex_uploads + indices + 8192);
     uint64_t recording_start = profile_render ? armGetSystemTick() : 0;
-    if (bound_program != program || (!reuse_state && !(draw_optimizations & DRAW_REUSE_BINDINGS))) {
+    const int32_t alpha_func = r[0x300 / 4] ? (int32_t)r[0x33c / 4] : 0x207;
+    const bool no_alpha = alpha_func == 0x207 && program->fragment_no_alpha;
+    const DkShader *fragment_shader = no_alpha ? program->fragment_no_alpha : &program->fragment;
+    if (bound_program != program || bound_fragment != fragment_shader ||
+        (!reuse_state && !(draw_optimizations & DRAW_REUSE_BINDINGS))) {
         texture_binding.valid = false;
-        const DkShader *shaders[] = {&program->vertex, &program->fragment};
+        const DkShader *shaders[] = {&program->vertex, fragment_shader};
         dkCmdBufBindShaders(commands, DkStageFlag_GraphicsMask, shaders, 2);
         bound_program = program;
+        bound_fragment = fragment_shader;
         ++program_binds;
     }
     FragmentUniforms fragment = {
-        .alpha_func = r[0x300 / 4] ? (int32_t)r[0x33c / 4] : 0x207,
+        .alpha_func = alpha_func,
         .alpha_ref = (float)(r[0x340 / 4] & 255),
     };
     bind_textures(stages, color, &fragment);
@@ -1630,6 +1760,7 @@ static void draw(const Nv2aRawBatch *b)
         orbit_trace_draw(b, false, end, texture_ticks, index_start - vertex_start,
                          index_ticks, end - start, (uint32_t)vertices, (uint32_t)indices);
     }
+    no_alpha_draws += no_alpha;
     if (!drawn++) fprintf(stderr, "[DEKO3D] first live NV2A draw, surface=%08x mode=%05x indices=%u\n",
                          b->surface.color_va, shader_program, b->index_count);
 }

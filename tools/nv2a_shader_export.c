@@ -3,6 +3,7 @@
 #include "gl_vsh.h"
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 static int vertex_shader(FILE *file, const ScrapNvpc *entry)
 {
@@ -18,7 +19,8 @@ static int vertex_shader(FILE *file, const ScrapNvpc *entry)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 1;
+    int no_alpha = argc == 4 && !strcmp(argv[3], "--no-alpha");
+    if (argc != 3 && !no_alpha) return 1;
     FILE *cache = fopen(argv[1], "rb");
     if (!cache) return 1;
     ScrapNvpc entry;
@@ -30,25 +32,30 @@ int main(int argc, char **argv)
         uint64_t id = scrap_nv2a_shader_id(&entry.pixel, entry.xform, entry.vertex,
                                            entry.start, entry.slots);
         char name[1024];
-        if (snprintf(name, sizeof name, "%s/%016" PRIx64 ".vert", argv[2], id) >= sizeof name)
+        if (snprintf(name, sizeof name, "%s/%016" PRIx64 ".%s", argv[2], id,
+                     no_alpha ? "frag" : "vert") >= sizeof name)
             return 3;
         FILE *existing = fopen(name, "rb");
         if (existing) {
             fclose(existing);
             continue;
         }
-        FILE *vert = fopen(name, "wb");
-        if (!vert) return 3;
-        nv2a_shader_vk = 1;
-        int valid = vertex_shader(vert, &entry);
-        if (fclose(vert) || !valid) return 3;
+        if (!no_alpha) {
+            FILE *vert = fopen(name, "wb");
+            if (!vert) return 3;
+            nv2a_shader_vk = 1;
+            int valid = vertex_shader(vert, &entry);
+            if (fclose(vert) || !valid) return 3;
+        }
         static char fragment[64 * 1024];
         nv2a_shader_vk = 0;
-        if (nv2a_gl_psh(&entry.pixel, fragment, sizeof fragment) < 0) return 3;
+        int length = no_alpha ? nv2a_gl_psh_no_alpha_test(&entry.pixel, fragment, sizeof fragment)
+                              : nv2a_gl_psh(&entry.pixel, fragment, sizeof fragment);
+        if (length < 0) return 3;
         snprintf(name, sizeof name, "%s/%016" PRIx64 ".frag", argv[2], id);
         FILE *frag = fopen(name, "wb");
         if (!frag) return 3;
-        valid = fputs(fragment, frag) != EOF;
+        int valid = fputs(fragment, frag) != EOF;
         if (fclose(frag) || !valid) return 3;
     }
     return fclose(cache) != 0;

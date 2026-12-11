@@ -11,7 +11,7 @@ import workspace as ws
 from prepare_deko_replay import deko_shader
 
 
-def fragment_shader(source):
+def fragment_shader(source, early_depth=False):
     # Keep the GL emitter's NV2A combiner and bump-map math. Supply explicit
     # interfaces for UAM matching the vertex emitter and FragmentUniforms.
     declarations, separator, body = source.partition('void main() {\n')
@@ -21,8 +21,13 @@ def fragment_shader(source):
     inputs = [f'layout(location = {i}) in {"float" if name == "vFog" else "vec4"} {name};'
               for i, name in enumerate(varyings)]
     samplers = [f'layout(binding = {i + 2}) uniform sampler2D t{i};' for i in range(4)]
+    # Texture shade modes can still discard fragments after removing alpha
+    # testing. Forced early tests would change their depth/stencil writes.
+    early_tests = ('layout(early_fragment_tests) in;',) if early_depth and not re.search(
+        r'\b(?:discard|gl_FragDepth|gl_SampleMask)\b', body) else ()
     return '\n'.join([
         '#version 460',
+        *early_tests,
         *inputs,
         *samplers,
         'layout(std140, binding = 1) uniform FsU {',
@@ -63,7 +68,30 @@ def vertex_usage(source):
     return mask, end if end <= 192 else 192
 
 
-def build(caches, output, usage=False):
+def compile_dksh(uam, glsl, source, stage):
+    source.write_text(glsl, encoding='utf-8')
+    binary = source.with_suffix(f'.{stage}.dksh')
+    subprocess.run(['rtk', 'proxy', str(uam), '-s', stage, '-o', str(binary), str(source)], check=True)
+    return binary.read_bytes()
+
+
+def build_no_alpha(uam, records, output):
+    groups = {}
+    for source in records:
+        glsl = fragment_shader(source.read_text(encoding='utf-8'), early_depth=True)
+        groups.setdefault(glsl, []).append(source)
+    with output.open('wb') as result:
+        result.write(struct.pack('<4sI', b'SDO1', len(groups)))
+        for glsl, programs in groups.items():
+            binary = compile_dksh(uam, glsl, programs[0], 'frag')
+            result.write(struct.pack('<II', len(programs), len(binary)))
+            for program in programs:
+                result.write(struct.pack('<Q', int(program.stem, 16)))
+            result.write(binary)
+    print(f'{len(groups)} distinct no-alpha fragment shaders')
+
+
+def build(caches, output, usage=False, no_alpha=False):
     caches = [cache.resolve(strict=True) for cache in caches]
     tools = ws.paths()
     env = ws.vs_environment(tools)
@@ -83,11 +111,19 @@ def build(caches, output, usage=False):
                 runtime / 'nv2a_deko_shader.c', shader / 'gl_vsh.c', shader / 'gl_psh.c'],
                name='deko-shader-exporter', cwd=work, env=env)
         for cache in caches:
-            subprocess.run(['rtk', 'proxy', str(exporter), str(cache), str(work)], check=True)
-        records = sorted(work.glob('*.vert'))
+            subcommand = ['rtk', 'proxy', str(exporter), str(cache), str(work)]
+            if no_alpha:
+                subcommand.append('--no-alpha')
+            subprocess.run(subcommand, check=True)
+        records = sorted(work.glob('*.frag' if no_alpha else '*.vert'))
         if not records:
             raise RuntimeError('No shaders in the supplied caches')
         packed = work / output.name
+        if no_alpha:
+            build_no_alpha(uam, records, packed)
+            packed.replace(output)
+            print(f'{len(records)} programs, SHA-256 {ws.digest(output)}, {output}')
+            return
         compiled_sources = {}
         with packed.open('wb') as result:
             result.write(struct.pack('<4sI', b'SDU1' if usage else b'SDK2', len(records)))
@@ -99,11 +135,7 @@ def build(caches, output, usage=False):
                     glsl = vertex_glsl if stage == 'vert' else fragment_shader(source.read_text(encoding='utf-8'))
                     key = stage, glsl
                     if key not in compiled_sources:
-                        source.write_text(glsl, encoding='utf-8')
-                        binary = source.with_suffix(f'.{stage}.dksh')
-                        subprocess.run(['rtk', 'proxy', str(uam), '-s', stage,
-                                        '-o', str(binary), str(source)], check=True)
-                        compiled_sources[key] = binary.read_bytes()
+                        compiled_sources[key] = compile_dksh(uam, glsl, source, stage)
                     compiled.append(compiled_sources[key])
                 result.write(struct.pack('<QII', int(vertex.stem, 16), *map(len, compiled)))
                 if usage:
@@ -117,12 +149,19 @@ def build(caches, output, usage=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path, nargs='+')
-    parser.add_argument('--output', type=Path, default=ws.ROOT / 'build/switch-game/deko-shaders.bin')
-    parser.add_argument('--usage', action='store_true', help='Include verified vertex usage metadata')
+    parser.add_argument('--output', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--usage', action='store_true', help='Include verified vertex usage metadata')
+    mode.add_argument('--no-alpha', action='store_true', help='Build additional fragment shaders for alpha test ALWAYS')
     args = parser.parse_args()
+    if not args.output:
+        name = 'deko-fragments-no-alpha.bin' if args.no_alpha else 'deko-shaders.bin'
+        args.output = ws.ROOT / 'build/switch-game' / name
     if args.usage and args.output.name == 'deko-shaders.bin':
         parser.error('Write the metadata library to deko-shaders-usage.bin')
-    build(args.cache, args.output.resolve(), args.usage)
+    if args.no_alpha and args.output.name in ('deko-shaders.bin', 'deko-shaders-usage.bin'):
+        parser.error('Write the no-alpha library to deko-fragments-no-alpha.bin')
+    build(args.cache, args.output.resolve(), args.usage, args.no_alpha)
 
 
 if __name__ == '__main__':

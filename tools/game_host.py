@@ -1,5 +1,6 @@
 """Build/run the real generated game on Windows with strict bring-up diagnostics."""
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
 import os
@@ -13,6 +14,41 @@ import workspace as ws
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build/host-workspace'
+
+
+def join_outskirts_selector(text):
+    """Rejoin the single XBE stack frame 137E90..138151 split at two INT3 bytes."""
+    start = text.index('void sub_00137E90(void)')
+    end = text.index('void sub_00138160(void)', start)
+    split = text[start:end]
+    if hashlib.sha256(split.encode()).hexdigest() != '914656f3b2403d0901e63d759ccd691e340a392963e4cade3b383a93f2f7b183':
+        raise RuntimeError('Recheck Outskirts selector CFG against the new lift')
+    # Keep the original callable entries. Use the middle prologue, which also
+    # declares COMISS temporaries. Only one preemption point per function entry.
+    parts = dict(re.findall(r'void sub_(\w+)\(void\)\n\{\n(.*?)\n\}', split, re.S))
+    prologue = parts['00137F72'].split('loc_00137F72:')[0]
+    body = 'static void scrap_selector(unsigned entry)\n{\n' + prologue
+    body += ''.join(f'    if (entry == 0x{va}u) goto loc_{va};\n' for va in list(parts)[1:])
+    for va, taken, fall in [('00137E90', '00137FD2', '00137F74'),
+                            ('00137F74', '00138064', '00138009')]:
+        chunk = parts[va]
+        chunk = chunk[chunk.index('loc_'+va+':'):chunk.index('    recomp_fp_top_st(g_fp_top); /* x87 top back')]
+        # Both cross-fragment transfers are branches, without a guest return address.
+        chunk = re.sub(r'^    if .*sub_'+taken+r'\(\);.*$', f'    if (CMP_EQ(_fa, _fb)) goto loc_{taken};',
+                       chunk, flags=re.M)
+        chunk = re.sub(r'^    g_seh_ebp = .*sub_'+fall+r'\(\);.*$', f'    goto loc_{fall};',
+                       chunk, flags=re.M)
+        body += chunk
+        # After the trap the fallback mov edi,eax precedes the normal jump target.
+        body += f'loc_{int(fall, 16)-2:08X}: ;\n    edi = eax;\n'
+    tail = parts['00138009']
+    body += tail[tail.index('loc_00138009:'):] + '\n}\n'
+    labels = re.findall(r'^loc_(\w+):', body, re.M)
+    if (len(labels) != len(set(labels)) or set(re.findall(r'goto loc_(\w+)', body)) - set(labels)
+            or re.search(r'sub_0013(?:7FD2|8064)\(', body)):
+        raise RuntimeError('Invalid branch after repairing Outskirts selector')
+    body += ''.join(f'void sub_{va}(void) {{ scrap_selector(0x{va}u); }}\n' for va in parts)
+    return text[:start] + body + text[split.rindex('/**') + start:]
 
 
 def input_inventory():
@@ -96,6 +132,11 @@ def prepare(platform='host'):
             if name == 'recomp_types.h':
                 continue
             destination = switch_c / name
+            if name == 'recomp_0025.c':
+                repaired = join_outskirts_selector((base / 'c' / name).read_text(encoding='utf-8')).encode()
+                if not destination.exists() or destination.read_bytes() != repaired:
+                    destination.write_bytes(repaired)
+                continue
             if not destination.exists() or ws.digest(destination) != expected:
                 shutil.copyfile(base / 'c' / name, destination)
         switch_header = switch_c / 'recomp_types.h'

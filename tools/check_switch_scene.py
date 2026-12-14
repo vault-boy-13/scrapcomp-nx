@@ -130,7 +130,7 @@ def collect_failure(host, out):
     for name, endpoint in requests.items():
         try:
             (out / name).write_bytes(request(host, endpoint))
-        except subprocess.SubprocessError as error:
+        except (OSError, subprocess.SubprocessError) as error:
             print(f'{name}: {error}', flush=True)
 
 

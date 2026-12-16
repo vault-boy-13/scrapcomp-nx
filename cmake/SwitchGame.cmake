@@ -18,38 +18,51 @@ endforeach()
 if(NOT SCRAP_SWITCH_GAME_SOURCES)
     message(FATAL_ERROR "No generated Scrapland sources")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/SwitchSkinning.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SwitchGuestFast.cmake")
 
-set(depth_vertex_shader "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/nv2a_depth.vert")
-set(depth_vertex_object "${CMAKE_CURRENT_BINARY_DIR}/nv2a_depth_vert.o")
-set(depth_vertex_compiler "${_dkp_posix}/tools/bin/uam.exe")
-add_custom_command(OUTPUT "${depth_vertex_object}"
-    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/nv2a_depth_vert.dksh"
-    COMMAND "${depth_vertex_compiler}" -s vert -o nv2a_depth_vert.dksh "${depth_vertex_shader}"
-    COMMAND "${CMAKE_OBJCOPY}" -I binary -O elf64-littleaarch64 -B aarch64
-        --rename-section .data=.rodata,alloc,load,readonly,data,contents
-        nv2a_depth_vert.dksh "${depth_vertex_object}"
-    DEPENDS "${depth_vertex_shader}" "${depth_vertex_compiler}"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    VERBATIM)
-set_source_files_properties("${depth_vertex_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+function(scrap_switch_embed_shader name source stage)
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/${source}")
+    set(object "${CMAKE_CURRENT_BINARY_DIR}/${name}.o")
+    set(compiler "${_dkp_posix}/tools/bin/uam.exe")
+    add_custom_command(OUTPUT "${object}"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${name}.dksh"
+        COMMAND "${compiler}" -s "${stage}" -o "${name}.dksh" "${shader}"
+        COMMAND "${CMAKE_OBJCOPY}" -I binary -O elf64-littleaarch64 -B aarch64
+            --rename-section .data=.rodata,alloc,load,readonly,data,contents
+            "${name}.dksh" "${object}"
+        DEPENDS "${shader}" "${compiler}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        VERBATIM)
+    set_source_files_properties("${object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+    set("${name}_object" "${object}" PARENT_SCOPE)
+endfunction()
+scrap_switch_embed_shader(nv2a_depth_vert nv2a_depth.vert vert)
+scrap_switch_embed_shader(skinning_comp skinning.comp comp)
 
 add_executable(scrapcomp_switch
     src/platform/switch/main.c
+    src/platform/switch/matrix.c
     src/platform/switch/diagnostics.c
+    src/platform/switch/fps_overlay.c
     src/platform/switch/hitch_trace.c
     src/platform/switch/nv2a_capture.c
     src/platform/switch/nv2a_deko.c
+    src/platform/switch/skinning_gpu.c
     src/runtime/nv2a_deko_shader.c
     src/runtime/io_ports.c
     src/runtime/cache.c
     src/runtime/cpu_identity.c
     src/runtime/d3d_hooks.c
     src/runtime/pvideo.c
-    "${depth_vertex_object}"
+    "${nv2a_depth_vert_object}"
+    "${skinning_comp_object}"
     "${SCRAP_GENERATED_DIR}/switch-strict/unresolved.c"
     ${SCRAP_SWITCH_GAME_SOURCES})
 set_property(SOURCE ${SCRAP_SWITCH_GAME_SOURCES} APPEND PROPERTY
     COMPILE_OPTIONS -fno-strict-aliasing -fwrapv -ffp-contract=off)
+set_property(SOURCE src/platform/switch/matrix.c src/platform/switch/skinning_gpu.c
+    APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 set(SCRAP_XMV_MMX_SOURCE_COUNT 0)
 foreach(source IN LISTS SCRAP_SWITCH_GAME_SOURCES)
     file(STRINGS "${source}" SCRAP_XMV_TRANSFORM
@@ -75,7 +88,10 @@ target_include_directories(scrapcomp_switch PRIVATE
 set_property(SOURCE src/platform/switch/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${XR}/src/apu")
 target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map"
     "-Wl,--wrap=xbox_NtReadFile" "-Wl,--wrap=nv2a_pb_scan"
-    "-Wl,--wrap=WaitForSingleObject" "-Wl,--wrap=WaitForMultipleObjects")
+    "-Wl,--wrap=nv2a_pb_flip_retired"
+    "-Wl,--wrap=sub_002D2342" "-Wl,--wrap=sub_002A6100"
+    "-Wl,--wrap=WaitForSingleObject" "-Wl,--wrap=WaitForMultipleObjects"
+    "-Wl,--wrap=SleepConditionVariableCS" "-Wl,--wrap=sub_002AAFA0")
 target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau deko3dd nx m)
 option(SCRAP_SWITCH_NATIVE_XMV "Use the native WMV2 codec for Scrapland XMV playback" OFF)
 if(SCRAP_SWITCH_NATIVE_XMV)

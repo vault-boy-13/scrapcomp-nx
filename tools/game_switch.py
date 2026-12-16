@@ -19,6 +19,8 @@ OUTPUTS = (STEM + '.nro', STEM + '.elf', STEM + '.map')
 def build_inputs(base, gp_aot=False):
     paths = [ROOT / path for path in (
         'CMakeLists.txt', 'cmake/RealDsp.cmake', 'cmake/SwitchGame.cmake',
+        'cmake/SwitchSkinning.cmake', 'cmake/SwitchVertexStreams.cmake',
+        'cmake/SwitchGuestFast.cmake',
         'cmake/switch-toolchain.cmake', 'tools/build-switch.sh',
         'tools/game_switch.py', 'tools/game_host.py', 'tools/workspace.py',
         'tools/fetch_xemu_dsp.py',

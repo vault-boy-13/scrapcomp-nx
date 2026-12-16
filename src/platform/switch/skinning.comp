@@ -1,0 +1,60 @@
+#version 460
+
+layout(local_size_x = 64) in;
+
+struct Vertex {
+    uvec4 positionNormalX;
+    uvec4 normalYZTexcoord;
+    uvec4 influence;
+};
+struct OutputVertex {
+    uvec4 positionNormalX;
+    uvec4 normalYZTexcoord;
+};
+
+layout(std140, binding = 0) uniform Dispatch {
+    uint vertexCount;
+};
+layout(std430, binding = 0) readonly buffer Mesh {
+    Vertex vertices[];
+};
+layout(std430, binding = 1) readonly buffer Pose {
+    mat4 bones[];
+};
+layout(std430, binding = 2) writeonly buffer OutputMesh {
+    OutputVertex outputVertices[];
+};
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= vertexCount) return;
+    Vertex inputVertex = vertices[index];
+    vec3 inputPosition = uintBitsToFloat(inputVertex.positionNormalX.xyz);
+    vec3 inputNormal = uintBitsToFloat(uvec3(inputVertex.positionNormalX.w,
+                                           inputVertex.normalYZTexcoord.xy));
+    precise vec3 position = vec3(0.0);
+    precise vec3 normal = vec3(0.0);
+    uint boneIndices = inputVertex.influence.x;
+    uint count = boneIndices & 255u;
+    for (uint i = 0; i < count; ++i) {
+        uint bone = (boneIndices >> (8u * (i + 1u))) & 255u;
+        mat4 pose = bones[bone];
+        float weight = uintBitsToFloat(inputVertex.influence[i + 1u]);
+        vec3 px = pose[0].xyz * inputPosition.x;
+        vec3 py = pose[1].xyz * inputPosition.y;
+        vec3 pz = pose[2].xyz * inputPosition.z;
+        vec3 nx = pose[0].xyz * inputNormal.x;
+        vec3 ny = pose[1].xyz * inputNormal.y;
+        vec3 nz = pose[2].xyz * inputNormal.z;
+        // The source x86 loop groups the third component differently.
+        vec3 p = vec3((px.xy + pz.xy) + py.xy, (pz.z + py.z) + px.z);
+        vec3 n = vec3((nz.xy + ny.xy) + nx.xy, (nx.z + nz.z) + ny.z);
+        position = (p + pose[3].xyz) * weight + position;
+        normal = n * weight + normal;
+    }
+
+    outputVertices[index].positionNormalX = uvec4(floatBitsToUint(position),
+                                                  floatBitsToUint(normal.x));
+    outputVertices[index].normalYZTexcoord = uvec4(floatBitsToUint(normal.yz),
+                                                  inputVertex.normalYZTexcoord.zw);
+}

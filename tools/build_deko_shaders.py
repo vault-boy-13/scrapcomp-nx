@@ -1,5 +1,6 @@
 """Build a local DKSH library from NV2A program-cache records."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -68,14 +69,44 @@ def vertex_usage(source):
     return mask, end if end <= 192 else 192
 
 
-def compile_dksh(uam, glsl, source, stage):
-    source.write_text(glsl, encoding='utf-8')
-    binary = source.with_suffix(f'.{stage}.dksh')
-    subprocess.run(['rtk', 'proxy', str(uam), '-s', stage, '-o', str(binary), str(source)], check=True)
-    return binary.read_bytes()
+class ShaderCache:
+    def __init__(self, uam, directory):
+        self.uam = uam
+        self.directory = directory
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.compiled = 0
+        self.reused = 0
+
+    def compile(self, glsl, source, stage):
+        encoded = glsl.encode('utf-8')
+        key = hashlib.sha256(stage.encode('ascii') + b'\0' + encoded).hexdigest()
+        entry = self.directory / f'{key}.dksh'
+        try:
+            cached = entry.read_bytes()
+        except FileNotFoundError:
+            pass
+        else:
+            digest, payload = cached[:32], cached[32:]
+            if payload.startswith(b'DKSH') and hashlib.sha256(payload).digest() == digest:
+                self.reused += 1
+                return payload
+
+        source.write_bytes(encoded)
+        binary = source.with_suffix(f'.{stage}.dksh')
+        subprocess.run(['rtk', 'proxy', str(self.uam), '-s', stage, '-o', str(binary), str(source)],
+                       check=True)
+        payload = binary.read_bytes()
+        if not payload.startswith(b'DKSH'):
+            raise RuntimeError(f'UAM produced an invalid shader: {source}')
+        with tempfile.TemporaryDirectory(dir=self.directory) as temporary:
+            pending = Path(temporary) / entry.name
+            pending.write_bytes(hashlib.sha256(payload).digest() + payload)
+            pending.replace(entry)
+        self.compiled += 1
+        return payload
 
 
-def build_no_alpha(uam, records, output):
+def build_no_alpha(cache, records, output):
     groups = {}
     for source in records:
         glsl = fragment_shader(source.read_text(encoding='utf-8'), early_depth=True)
@@ -83,7 +114,7 @@ def build_no_alpha(uam, records, output):
     with output.open('wb') as result:
         result.write(struct.pack('<4sI', b'SDO1', len(groups)))
         for glsl, programs in groups.items():
-            binary = compile_dksh(uam, glsl, programs[0], 'frag')
+            binary = cache.compile(glsl, programs[0], 'frag')
             result.write(struct.pack('<II', len(programs), len(binary)))
             for program in programs:
                 result.write(struct.pack('<Q', int(program.stem, 16)))
@@ -102,6 +133,7 @@ def build(caches, output, usage=False, no_alpha=False):
     expected_uam = json.loads((root / 'config/dependencies.lock.json').read_text())['tool_binaries']['uam']['sha256']
     if ws.digest(uam) != expected_uam:
         raise RuntimeError(f'UAM identity changed: {uam}')
+    shader_cache = ShaderCache(uam, root / 'build/deko-shader-cache' / expected_uam)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         work = Path(temporary)
@@ -120,8 +152,9 @@ def build(caches, output, usage=False, no_alpha=False):
             raise RuntimeError('No shaders in the supplied caches')
         packed = work / output.name
         if no_alpha:
-            build_no_alpha(uam, records, packed)
+            build_no_alpha(shader_cache, records, packed)
             packed.replace(output)
+            print(f'{shader_cache.compiled} shaders compiled, {shader_cache.reused} reused from disk')
             print(f'{len(records)} programs, SHA-256 {ws.digest(output)}, {output}')
             return
         compiled_sources = {}
@@ -135,7 +168,7 @@ def build(caches, output, usage=False, no_alpha=False):
                     glsl = vertex_glsl if stage == 'vert' else fragment_shader(source.read_text(encoding='utf-8'))
                     key = stage, glsl
                     if key not in compiled_sources:
-                        compiled_sources[key] = compile_dksh(uam, glsl, source, stage)
+                        compiled_sources[key] = shader_cache.compile(glsl, source, stage)
                     compiled.append(compiled_sources[key])
                 result.write(struct.pack('<QII', int(vertex.stem, 16), *map(len, compiled)))
                 if usage:
@@ -143,6 +176,7 @@ def build(caches, output, usage=False, no_alpha=False):
                 for binary in compiled:
                     result.write(binary)
         packed.replace(output)
+    print(f'{shader_cache.compiled} shaders compiled, {shader_cache.reused} reused from disk')
     print(f'{len(records)} programs, SHA-256 {ws.digest(output)}, {output}')
 
 

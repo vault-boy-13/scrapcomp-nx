@@ -2,6 +2,7 @@
 #include "nv2a_deko.h"
 #include "nv2a_deko_cache.h"
 #include "hitch_trace.h"
+#include "skinning_gpu.h"
 #include "../../runtime/nv2a_deko_shader.h"
 #include "gl_lighting.h"
 #include "gl_vsh.h"
@@ -100,9 +101,29 @@ static DkFence pending[IN_FLIGHT];
 static bool in_flight[IN_FLIGHT];
 static DkMemBlock hitch_timestamp_memory;
 static DkGpuAddr hitch_timestamp_gpu;
+static uint32_t hitch_skin_vertices[IN_FLIGHT];
 static const volatile uint64_t *hitch_timestamp_cpu;
 static HitchGpuList hitch_pending[IN_FLIGHT];
 static HitchFrame hitch_frame;
+typedef struct {
+    uint64_t ticks, bytes, upload_bytes, last_tick;
+    uint32_t sequence, flip, draws, streams;
+} RepackFrame;
+static RepackFrame repack_frame;
+static uint32_t repack_last_draw;
+static volatile struct {
+    uint32_t latest, reserved;
+    RepackFrame records[HITCH_FRAME_CAPACITY];
+} scrap_repack_frames;
+enum { REPACK_FORMATS = 64 };
+typedef struct {
+    uint64_t ticks, bytes, draws, streams, vertices;
+    uint32_t source_stride, stride, attributes, last_draw;
+    uint8_t format[NV2A_RAW_ATTRS];
+} RepackFormat;
+static volatile RepackFormat scrap_repack_formats[REPACK_FORMATS];
+/* Adds a controlled amount of PFIFO work during timing experiments only. */
+static volatile uint32_t scrap_repack_probe_scale __attribute__((used));
 static uint64_t hitch_trace_deadline;
 static unsigned hitch_first_draw, hitch_uploads, hitch_builds, hitch_hits;
 static bool hitch_list_started;
@@ -150,6 +171,7 @@ static bool shadow_pairing, fixed_depth_only;
 static void flush_shadows(void);
 static const Nv2aRawBatch *position_vertices(const Nv2aRawBatch *b, Nv2aRawBatch *view);
 static unsigned unchanged_state_skips;
+static uint64_t hitch_depth_ticks;
 static uint64_t wait_ticks, uploaded_bytes;
 enum { FRAME_TIMING_CAPACITY = 1024 };
 typedef struct {
@@ -169,7 +191,7 @@ static bool trace_transfers;
 static unsigned sync_io_after;
 static bool decode_bc;
 static bool profile_render, reuse_state, compact_vertices;
-static DkShader depth_vertex;
+static DkShader depth_vertex, skinning_compute;
 static const DkShader *bound_vertex, *bound_fragment;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
@@ -191,7 +213,10 @@ static bool bound_depth_stencil_valid, bound_scissor_valid, bound_raster_valid;
 enum { DRAW_INPUT_USAGE = 1, DRAW_REUSE_BINDINGS = 2, DRAW_UINT16 = 4,
        DRAW_FUSED_INDICES = 8, DRAW_REPACK_NATIVE = 16, DRAW_SHORT3_BOUNDS = 32,
        DRAW_GPU_CLIP_SHORT3 = 128, DRAW_CACHE_BOUNDS = 256,
-       DRAW_RESIDENT_VERTICES = 512 };
+       DRAW_RESIDENT_VERTICES = 512, DRAW_GPU_GEOMETRY = 1024 };
+static volatile struct {
+    uint32_t short3_draws, rebased_indices;
+} deko_gpu_geometry;
 static unsigned draw_optimizations;
 static bool usage_shader_library;
 static struct {
@@ -397,6 +422,9 @@ static void wait_slice(unsigned i)
     if (dkFenceWait(&pending[i], -1) != DkResult_Success)
         fail("queue fence failed", i);
     uint64_t waited = armGetSystemTick() - before;
+    if (scrap_hitch_chain && hitch_pending[i].submit_tick)
+        scrap_chain_event(HITCH_FENCE, before, before + waited, hitch_pending[i].frame,
+                          (uint32_t)hitch_pending[i].submit_tick);
     wait_ticks += waited;
     if (hitch_pending[i].submit_tick) {
         HitchGpuList row = hitch_pending[i];
@@ -411,6 +439,18 @@ static void wait_slice(unsigned i)
             scrap_hitch_gpu.records[(row.sequence - 1) % HITCH_LIST_CAPACITY] = row;
             scrap_hitch_gpu.latest = row.sequence;
         }
+    }
+    if (hitch_skin_vertices[i]) {
+        const uint64_t *timestamps = &hitch_timestamp_cpu[(IN_FLIGHT + i) * 4];
+        const uint64_t begin = dkTimestampToNs(timestamps[1]);
+        const uint64_t end = dkTimestampToNs(timestamps[3]);
+        if (begin && end > begin) {
+            atomic_fetch_add_explicit(&scrap_gpu_skin_profile.gpu_ns, end - begin, memory_order_relaxed);
+            atomic_fetch_add_explicit(&scrap_gpu_skin_profile.gpu_samples, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&scrap_gpu_skin_profile.sampled_vertices,
+                                      hitch_skin_vertices[i], memory_order_relaxed);
+        }
+        hitch_skin_vertices[i] = 0;
     }
     in_flight[i] = false;
     geometry_used[i] = 0;
@@ -447,9 +487,12 @@ static void submit(void)
         };
         hitch_list_started = false;
     }
+    uint64_t issue = scrap_hitch_chain && hitch_pending[slice].submit_tick ? armGetSystemTick() : 0;
     dkQueueSubmitCommands(queue, dkCmdBufFinishList(commands));
     dkQueueSignalFence(queue, &pending[slice], false);
     dkQueueFlush(queue);
+    if (issue) scrap_chain_event(HITCH_SUBMIT, issue, armGetSystemTick(), flips + 1,
+                                (uint32_t)hitch_pending[slice].submit_tick);
     in_flight[slice] = true;
     ++submissions;
     slice = (slice + 1) % IN_FLIGHT;
@@ -729,6 +772,11 @@ static void load_programs(void)
     extern const uint8_t _binary_nv2a_depth_vert_dksh_start[], _binary_nv2a_depth_vert_dksh_end[];
     place_shader(_binary_nv2a_depth_vert_dksh_start, &depth_vertex,
                  _binary_nv2a_depth_vert_dksh_end - _binary_nv2a_depth_vert_dksh_start, &at);
+    if (scrap_gpu_skinning) {
+        extern const uint8_t _binary_skinning_comp_dksh_start[], _binary_skinning_comp_dksh_end[];
+        place_shader(_binary_skinning_comp_dksh_start, &skinning_compute,
+                     _binary_skinning_comp_dksh_end - _binary_skinning_comp_dksh_start, &at);
+    }
     fprintf(stderr, "[DEKO3D] %u programs, %u bytes of code\n", program_count, at);
 }
 
@@ -756,7 +804,7 @@ static void ready(void)
     command_memory = memory(IN_FLIGHT * COMMAND_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, device);
-    qm.flags = DkQueueFlags_Graphics;
+    qm.flags = DkQueueFlags_Graphics | (scrap_gpu_skinning ? DkQueueFlags_Compute : 0);
     queue = dkQueueCreate(&qm);
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, device);
@@ -869,6 +917,8 @@ static void present(Image *image, uint32_t w, uint32_t h)
         uint64_t elapsed = armGetSystemTick() - t0;
         if (profile_render) acquire_ticks += elapsed;
         if (hitch) hitch_frame.acquire_ticks += elapsed;
+        if (hitch && scrap_hitch_chain)
+            scrap_chain_event(HITCH_ACQUIRE, t0, t0 + elapsed, flips + 1, 0);
     }
     if (slot < 0 || slot >= 2) fail("failed acquiring swapchain image", slot);
     Image *out = &scanout[slot];
@@ -897,7 +947,9 @@ static void present(Image *image, uint32_t w, uint32_t h)
         dkCmdBufBlitImage(commands, &src, &from, &dst, &to, DkBlitFlag_FilterLinear, 0);
     }
     submit();
+    uint64_t enter = hitch && scrap_hitch_chain ? armGetSystemTick() : 0;
     dkQueuePresentImage(queue, swapchain, slot);
+    if (enter) scrap_chain_event(HITCH_PRESENT, enter, armGetSystemTick(), flips + 1, 0);
     if (profile_render) {
         uint64_t now = armGetSystemTick();
         if (last_presentation) {
@@ -1013,11 +1065,20 @@ static void flip(void)
         hitch_frame.descriptor_hits = texture_descriptor_hits - hitch_hits;
         scrap_hitch_frames.records[(hitch_frame.sequence - 1) % HITCH_FRAME_CAPACITY] = hitch_frame;
         scrap_hitch_frames.latest = hitch_frame.sequence;
+        scrap_hitch_thread_frame(hitch_frame.end_tick, flips, hitch_depth_ticks);
+        repack_frame.sequence = scrap_repack_frames.latest + 1;
+        repack_frame.flip = flips;
+        scrap_repack_frames.records[(repack_frame.sequence - 1) % HITCH_FRAME_CAPACITY] = repack_frame;
+        scrap_repack_frames.latest = repack_frame.sequence;
+        repack_frame = (RepackFrame){0};
+        hitch_depth_ticks = 0;
         hitch_frame = (HitchFrame){.begin_tick = hitch_frame.end_tick};
         if (hitch_frame.begin_tick >= hitch_trace_deadline) scrap_hitch_trace = false;
     } else if (hitch_frame.begin_tick) {
         hitch_frame = (HitchFrame){0};
         hitch_trace_deadline = 0;
+        hitch_depth_ticks = 0;
+        repack_frame = (RepackFrame){0};
     }
     hitch_uploads = texture_uploads;
     hitch_builds = texture_descriptor_builds;
@@ -1655,9 +1716,62 @@ static void upload_texture(const TextureStage *t)
     uploaded_bytes += t->bytes;
 }
 
+static __attribute__((noinline)) void record_repack(const Nv2aRawBatch *batch, const Nv2aNativeVertexStream *stream,
+                          uint64_t start)
+{
+    const uint64_t end = armGetSystemTick();
+    const uint64_t elapsed = end - start;
+    unsigned row_bytes = 0;
+    uint8_t format[NV2A_RAW_ATTRS] = {0};
+    for (unsigned remaining = stream->attributes; remaining; remaining &= remaining - 1) {
+        const unsigned a = __builtin_ctz(remaining);
+        row_bytes += stream->widths[a];
+        format[a] = batch->direct[a].type * 4 + batch->direct[a].size;
+    }
+    const uint64_t bytes = (uint64_t)row_bytes * batch->vertex_count;
+    repack_frame.ticks += elapsed;
+    repack_frame.bytes += bytes;
+    repack_frame.upload_bytes += stream->bytes;
+    repack_frame.last_tick = end;
+    ++repack_frame.streams;
+    const uint32_t draw = drawn + 1;
+    if (repack_last_draw != draw) {
+        repack_last_draw = draw;
+        ++repack_frame.draws;
+    }
+    for (unsigned i = 0; i < REPACK_FORMATS; ++i) {
+        volatile RepackFormat *entry = &scrap_repack_formats[i];
+        if (!entry->streams) {
+            entry->source_stride = stream->source_stride;
+            entry->stride = stream->stride;
+            entry->attributes = stream->attributes;
+            memcpy((void *)entry->format, format, sizeof format);
+        } else if (entry->source_stride != stream->source_stride || entry->stride != stream->stride ||
+                   entry->attributes != stream->attributes ||
+                   memcmp((const void *)entry->format, format, sizeof format)) {
+            continue;
+        }
+        entry->ticks += elapsed;
+        entry->bytes += bytes;
+        entry->vertices += batch->vertex_count;
+        ++entry->streams;
+        if (entry->last_draw != draw) {
+            entry->last_draw = draw;
+            ++entry->draws;
+        }
+        break;
+    }
+    const uint32_t scale = scrap_repack_probe_scale;
+    if (scale) {
+        const uint64_t target = armGetSystemTick() + elapsed * scale;
+        while (armGetSystemTick() < target) {}
+    }
+}
+
 static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
                                    const Nv2aNativeVertexStream *stream, const uint8_t *row)
 {
+    const uint64_t start = scrap_hitch_trace ? armGetSystemTick() : 0;
     struct CopySpan { unsigned source, dest, length; } spans[NV2A_RAW_ATTRS];
     unsigned count = 0;
     for (unsigned remaining = stream->attributes; remaining; remaining &= remaining - 1) {
@@ -1682,14 +1796,15 @@ static void copy_repacked_vertices(uint8_t *dst, const Nv2aRawBatch *batch,
             memcpy(dst, row, 6);
             memcpy(dst + 8, row + 6, 16);
         }
-        return;
+    } else {
+        for (uint32_t v = 0; v < batch->vertex_count; ++v) {
+            for (unsigned i = 0; i < count; ++i)
+                memcpy(dst + spans[i].dest, row + spans[i].source, spans[i].length);
+            row += stream->source_stride;
+            dst += stream->stride;
+        }
     }
-    for (uint32_t v = 0; v < batch->vertex_count; ++v) {
-        for (unsigned i = 0; i < count; ++i)
-            memcpy(dst + spans[i].dest, row + spans[i].source, spans[i].length);
-        row += stream->source_stride;
-        dst += stream->stride;
-    }
+    if (start) record_repack(batch, stream, start);
 }
 
 static GeometryEntry *snapshot_geometry(const GeometryKey *key, unsigned *bank, bool *hit)
@@ -1734,8 +1849,81 @@ static void cached_short3_bounds(const uint8_t *source, uint32_t vertices, uint3
     compute(source, vertices, stride, minimum, maximum);
 }
 
+static uint32_t skinned_vertex_offset(const ScrapGpuSkinJob *job, const uint8_t *vertices)
+{
+    const uintptr_t base = xbox_GetMemoryOffset();
+    const uint32_t start = ((uintptr_t)job->destination - base) & 0x7fffffffu;
+    const uint32_t address = ((uintptr_t)vertices - base) & 0x7fffffffu;
+    const uint32_t bytes = address - start;
+    return bytes % 32 ? UINT32_MAX : bytes / 32;
+}
+
+static void prepare_skinned_draw(Nv2aRawBatch *batch)
+{
+    const ScrapGpuSkinJob *job = scrap_gpu_skin_get(batch->draw_payload);
+    if (!job) fail("missing skinned draw inputs", batch->draw_payload);
+    if (!nv2a_raw_batch_hook && batch->attr_packed &&
+        batch->attr_present == batch->attr_native && (batch->attr_native & 1) &&
+        batch->native_stream_count == 1) {
+        const Nv2aNativeVertexStream *stream = &batch->native_streams[0];
+        const uint32_t first = skinned_vertex_offset(job, stream->data);
+        if (stream->stride == 32 && !stream->source_stride &&
+            stream->data == batch->direct[0].ptr && batch->direct[0].type == 2 &&
+            batch->direct[0].size == 3 && first < job->count &&
+            batch->vertex_count <= job->count - first)
+            return;
+    }
+    scrap_gpu_skin_materialize(job);
+    batch->draw_payload = 0;
+}
+
+static DkGpuAddr compute_skinned_vertices(const ScrapGpuSkinJob *job, uint32_t first, uint32_t count)
+{
+    const uint64_t start = scrap_hitch_trace ? armGetSystemTick() : 0;
+    const uint32_t vertex_bytes = count * sizeof job->vertices[0];
+    const uint32_t bone_bytes = job->bone_count * sizeof job->bones[0];
+    void *vertices, *bones, *output;
+    const DkBufExtents buffers[] = {
+        {upload(vertex_bytes, 256, &vertices), vertex_bytes},
+        {upload(bone_bytes ? bone_bytes : 64, 256, &bones), bone_bytes ? bone_bytes : 64},
+        {upload(count * 32, 256, &output), count * 32},
+    };
+    memcpy(vertices, job->vertices + first, vertex_bytes);
+    if (bone_bytes) memcpy(bones, job->bones, bone_bytes);
+    else memset(bones, 0, 64);
+    const uint64_t uploaded = start ? armGetSystemTick() : 0;
+    const bool sample_gpu = start && hitch_list_started && !hitch_skin_vertices[slice];
+    const DkGpuAddr timestamps = hitch_timestamp_gpu + (IN_FLIGHT + slice) * 32;
+    const DkShader *shader = &skinning_compute;
+    dkCmdBufBindShaders(commands, DkStageFlag_Compute, &shader, 1);
+    uniform(DkStage_Compute, 0, &count, sizeof count);
+    dkCmdBufBindStorageBuffers(commands, DkStage_Compute, 0, buffers, 3);
+    if (sample_gpu)
+        dkCmdBufReportCounter(commands, DkCounter_TimestampPipelineTop, timestamps);
+    dkCmdBufDispatchCompute(commands, (count + 63) / 64, 1, 1);
+    dkCmdBufBarrier(commands, DkBarrier_Primitives, DkInvalidateFlags_Shader);
+    if (sample_gpu) {
+        dkCmdBufReportCounter(commands, DkCounter_Timestamp, timestamps + 16);
+        hitch_skin_vertices[slice] = count;
+    }
+    if (uploaded) {
+        atomic_fetch_add_explicit(&scrap_gpu_skin_profile.commands_ticks,
+                                  armGetSystemTick() - uploaded, memory_order_relaxed);
+        atomic_fetch_add_explicit(&scrap_gpu_skin_profile.upload_ticks, uploaded - start,
+                                  memory_order_relaxed);
+        atomic_fetch_add_explicit(&scrap_gpu_skin_profile.jobs, 1, memory_order_relaxed);
+    }
+    scrap_gpu_skin_dispatched(count);
+    return buffers[2].addr;
+}
+
 static DkGpuAddr upload_native_vertices(const Nv2aRawBatch *batch, const Nv2aNativeVertexStream *stream)
 {
+    if (batch->draw_payload) {
+        const ScrapGpuSkinJob *job = scrap_gpu_skin_get(batch->draw_payload);
+        return compute_skinned_vertices(job, skinned_vertex_offset(job, stream->data),
+                                        batch->vertex_count);
+    }
     if ((draw_optimizations & DRAW_RESIDENT_VERTICES) && !nv2a_raw_batch_hook &&
         stream->bytes >= GEOMETRY_MIN_UPLOAD && stream->bytes <= GEOMETRY_MAX_SOURCE) {
         GeometryKey key = {.source = stream->data, .bytes = stream->bytes, .upload_bytes = stream->bytes};
@@ -1867,7 +2055,11 @@ static void bind_compact_vertices(const Nv2aRawBatch *b, uint32_t packed_bytes)
                 break;
             }
         }
+        const uint64_t vb_begin = scrap_vb_trace ? armGetSystemTick() : 0;
         DkGpuAddr address = upload_native_vertices(b, stream);
+        if (vb_begin) scrap_vb_read(vb_begin, (uint32_t)((uintptr_t)stream->data - xbox_GetMemoryOffset()),
+            stream->source_stride ? b->vertex_count * stream->source_stride : stream->bytes,
+            b->draw_payload);
         dkCmdBufBindVtxBuffer(commands, slot, address, stream->bytes);
     }
     if (profile_render && b->native_stream_count) ++native_vertex_draws;
@@ -1968,10 +2160,21 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     unsigned stride = compact ? __builtin_popcount(packed_mask) * 16 : VERTEX_STRIDE;
     uint64_t vertices = (uint64_t)b->vertex_count * stride;
     uint64_t vertex_uploads = vertices + b->native_vertex_bytes;
+    if (b->draw_payload) {
+        const ScrapGpuSkinJob *job = scrap_gpu_skin_get(b->draw_payload);
+        vertex_uploads += (uint64_t)b->vertex_count * (sizeof job->vertices[0] + 32) +
+                          (uint64_t)job->bone_count * sizeof job->bones[0];
+    }
     if (profile_render) optimization_stats.vertex_bytes += vertex_uploads;
     /* The executor has already proven the index span. Leave 0xffff unused. */
     const bool narrow = (draw_optimizations & DRAW_UINT16) && !nv2a_raw_batch_hook &&
                         b->vertex_count <= UINT16_MAX;
+    /* Maxwell can add the base during index fetch. Keep restart sentinels
+     * out of the uploaded buffer and amortize the nonzero-base draw setup. */
+    const uint64_t index_end = (uint64_t)b->index_base + b->vertex_count;
+    const bool gpu_rebase = (draw_optimizations & DRAW_GPU_GEOMETRY) && !nv2a_raw_batch_hook &&
+                            b->index_base && b->index_base <= INT32_MAX && b->index_count >= 96 &&
+                            index_end <= (narrow ? UINT16_MAX : UINT32_MAX);
     uint64_t indices = (uint64_t)b->index_count * (narrow ? 2 : 4);
     TextureStage stages[4];
     bool table = use_texture_tables && !depth_only;
@@ -2041,9 +2244,12 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     uint64_t index_start = trace || hitch ? armGetSystemTick() : 0;
     DkGpuAddr index_address = upload((uint32_t)indices, 16, &dst);
     if (narrow) {
-        copy_indices_u16(dst, b->indices, b->index_count, b->index_base);
+        if (gpu_rebase)
+            copy_indices_u16(dst, b->indices, b->index_count, 0);
+        else
+            copy_indices_u16(dst, b->indices, b->index_count, b->index_base);
         if (profile_render) optimization_stats.saved_index_bytes += indices;
-    } else if (b->index_base)
+    } else if (b->index_base && !gpu_rebase)
         nv2a_copy_rebased_indices(dst, b->indices, b->index_count, b->index_base,
                                   deko_backend.flags & NV2A_BACKEND_RAW_SIMD);
     else
@@ -2059,9 +2265,13 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     };
     if (!b->prim || b->prim >= sizeof topology / sizeof topology[0])
         fail("unsupported primitive", b->prim);
-    dkCmdBufDrawIndexed(commands, topology[b->prim], b->index_count, 1, 0, 0, 0);
+    dkCmdBufDrawIndexed(commands, topology[b->prim], b->index_count, 1, 0,
+                        gpu_rebase ? -(int32_t)b->index_base : 0, 0);
+    if (gpu_rebase) deko_gpu_geometry.rebased_indices += b->index_count;
     if (hitch) {
-        hitch_frame.draw_ticks += armGetSystemTick() - start;
+        const uint64_t elapsed = armGetSystemTick() - start;
+        hitch_frame.draw_ticks += elapsed;
+        if (depth_only) hitch_depth_ticks += elapsed;
         hitch_frame.texture_ticks += texture_ticks;
         hitch_frame.vertex_ticks += index_start - vertex_start;
         hitch_frame.index_ticks += index_ticks;
@@ -2095,9 +2305,14 @@ static const Nv2aRawBatch *position_vertices(const Nv2aRawBatch *b, Nv2aRawBatch
 {
     /* A prepacked float4 array may interleave other inputs with position.
      * The deferred gather instead packs exactly the requested mask. */
-    if (!compact_vertices || b->attr_present == UINT16_MAX || !(b->attr_present & ~1u) ||
+    if (!compact_vertices || b->attr_present == UINT16_MAX ||
         (!b->gather_packed && (b->attr_present & 1) && !(b->attr_native & 1)))
         return b;
+    bool native_short3 = (draw_optimizations & DRAW_GPU_GEOMETRY) && !nv2a_raw_batch_hook &&
+                         (b->attr_native & 1) && b->direct[0].type == 5 &&
+                         b->direct[0].size == 3 &&
+                         (b->direct[0].stride == 22 || b->direct[0].stride == 26);
+    if (!(b->attr_present & ~1u) && !native_short3) return b;
     *view = *b;
     view->attr_present &= 1;
     view->attr_native &= 1;
@@ -2107,9 +2322,19 @@ static const Nv2aRawBatch *position_vertices(const Nv2aRawBatch *b, Nv2aRawBatch
         for (unsigned i = 0; i < b->native_stream_count; ++i) {
             if (!(b->native_streams[i].attributes & 1)) continue;
             view->native_streams[0] = b->native_streams[i];
-            view->native_streams[0].attributes = 1;
+            Nv2aNativeVertexStream *stream = &view->native_streams[0];
+            stream->attributes = 1;
+            /* The depth shader reads only a short3. Its 16-bit components
+             * stay aligned in a raw even-stride row copied to the upload arena. */
+            if (native_short3 && stream->source_stride) {
+                stream->data = b->direct[0].ptr;
+                stream->stride = stream->source_stride;
+                stream->source_stride = 0;
+                stream->bytes = (b->vertex_count - 1) * stream->stride + 6;
+                ++deko_gpu_geometry.short3_draws;
+            }
             view->native_stream_count = 1;
-            view->native_vertex_bytes = b->native_streams[i].bytes;
+            view->native_vertex_bytes = stream->bytes;
             break;
         }
     }
@@ -2384,7 +2609,7 @@ static void set_draw_optimizations(unsigned mode)
     draw_optimizations = mode & (DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS |
                                  DRAW_UINT16 | DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE |
                                  DRAW_SHORT3_BOUNDS | DRAW_GPU_CLIP_SHORT3 |
-                                 DRAW_CACHE_BOUNDS | DRAW_RESIDENT_VERTICES);
+                                 DRAW_CACHE_BOUNDS | DRAW_RESIDENT_VERTICES | DRAW_GPU_GEOMETRY);
     deko_backend.short3_bounds = draw_optimizations & DRAW_CACHE_BOUNDS ? cached_short3_bounds : NULL;
     deko_backend.flags &= ~(NV2A_BACKEND_RAW_SELECT_INPUTS | NV2A_BACKEND_RAW_FUSED_INDICES |
                             NV2A_BACKEND_RAW_REPACK_NATIVE | NV2A_BACKEND_SHORT3_BOUNDS |
@@ -2419,6 +2644,8 @@ void scrap_deko_install(void)
     bool packed_cmp = compact_vertices && (!cmp || strcmp(cmp, "0") != 0);
     const char *native = getenv("RECOMP_DEKO_NATIVE_VERTICES");
     bool native_vertices = compact_vertices && (!native || strcmp(native, "0") != 0);
+    const char *skin = getenv("RECOMP_DEKO_GPU_SKINNING");
+    scrap_gpu_skinning = native_vertices && !shadow_pairing && (!skin || strcmp(skin, "0") != 0);
     const char *indices = getenv("RECOMP_DEKO_DIRECT_INDICES");
     bool direct_indices = !indices || strcmp(indices, "0") != 0;
     const char *gather = getenv("RECOMP_DEKO_GATHER_IN_UPLOAD");
@@ -2427,6 +2654,8 @@ void scrap_deko_install(void)
         .clear = clear, .flip = flip, .draw_raw = draw,
         .select_raw_inputs = select_raw_inputs,
         .trace_culled = orbit_trace_culled,
+        .prepare_deferred_draw = prepare_skinned_draw,
+        .retire_deferred_draw = scrap_gpu_skin_retire,
         .flags = NV2A_BACKEND_RAW_CULL_EARLY
                | (compact_vertices ? NV2A_BACKEND_RAW_PACKED : 0)
                | (native_vertices ? NV2A_BACKEND_RAW_NATIVE : 0)
@@ -2439,7 +2668,7 @@ void scrap_deko_install(void)
     orbit_trace.enabled = trace && strcmp(trace, "0") != 0;
     const char *opts = getenv("RECOMP_DEKO_DRAW_OPTIMIZATIONS");
     set_draw_optimizations(opts ? strtoul(opts, NULL, 0) :
-                           DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE |
+                           DRAW_FUSED_INDICES | DRAW_REPACK_NATIVE | DRAW_GPU_GEOMETRY |
                            (usage_shader_library ? DRAW_INPUT_USAGE | DRAW_REUSE_BINDINGS | DRAW_UINT16 : 0));
     nv2a_backend_register(&deko_backend);
     fprintf(stderr, "[BOOT] live NV2A deko3d backend installed\n");

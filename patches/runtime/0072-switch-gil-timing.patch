@@ -1,0 +1,92 @@
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index c29e0a7..0a90990 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -44,6 +44,9 @@
+ #include <string.h>
+ #include <ctype.h>
+ #include <wctype.h>
++#ifdef __SWITCH__
++#include <switch/arm/counter.h>
++#endif
+ 
+ /* RECOMP_QUIET=1: drop the periodic and per-operation logging (kernel call
+  * summaries, per-read lines, pushbuffer pointers, GPU stats). Each of those
+@@ -663,12 +666,47 @@ static int gil_higher_waiting(int p)
+     return 0;
+ }
+ 
++#ifdef __SWITCH__
++enum { GIL_PROFILE_COUNT = (1 << 11), GIL_PROFILE_WAIT = 1, GIL_PROFILE_HOLDER = 2,
++       GIL_PROFILE_MIN_TICKS = 1920 }; /* 0.1 ms at 19.2 MHz */
++typedef struct {
++    uint64_t begin, end;
++    uint32_t sequence, thread, priority, kind;
++} GilProfileRecord;
++static volatile int scrap_gil_profile_enable __attribute__((used));
++static volatile struct {
++    uint32_t latest, reserved;
++    GilProfileRecord records[GIL_PROFILE_COUNT];
++} scrap_gil_profile;
++static volatile uint64_t scrap_gil_profile_totals[2][2];
++/* Read and updated under the same lock as the ticket counters. */
++static uint64_t gil_main_wait, gil_holder_start;
++
++static void gil_profile_record(uint64_t begin, uint64_t end, int kind)
++{
++    const uint64_t ticks = end - begin;
++    scrap_gil_profile_totals[kind - 1][0]++;
++    scrap_gil_profile_totals[kind - 1][1] += ticks;
++    if (ticks < GIL_PROFILE_MIN_TICKS)
++        return;
++    uint32_t sequence = scrap_gil_profile.latest + 1;
++    scrap_gil_profile.records[(sequence - 1) % GIL_PROFILE_COUNT] = (GilProfileRecord){
++        begin, end, sequence, GetCurrentThreadId(), s_gil_holder_prio, kind,
++    };
++    scrap_gil_profile.latest = sequence;
++}
++#endif
++
+ static void gil_lock(void)
+ {
+     uint64_t me;
+     int eager = gil_eager(), prio = eager ? gil_prio_now() : 0, counted = 0;
+     EnterCriticalSection(&s_gil_cs);
+     me = s_gil_next++;
++#ifdef __SWITCH__
++    if (scrap_gil_profile_enable && t_gil_main && me != s_gil_serving)
++        gil_main_wait = armGetSystemTick();
++#endif
+     if (me != s_gil_serving && eager) {
+         s_gil_waiting[prio]++;
+         counted = 1;
+@@ -700,12 +738,29 @@ static void gil_lock(void)
+     } else if (s_gil_next - s_gil_serving <= 1) {
+         g_gil_contended = 0;               /* nobody behind us */
+     }
++#ifdef __SWITCH__
++    if (scrap_gil_profile_enable) {
++        gil_holder_start = armGetSystemTick();
++        if (t_gil_main && gil_main_wait) {
++            gil_profile_record(gil_main_wait, gil_holder_start, GIL_PROFILE_WAIT);
++            gil_main_wait = 0;
++        }
++    } else {
++        gil_holder_start = gil_main_wait = 0;
++    }
++#endif
+     LeaveCriticalSection(&s_gil_cs);
+ }
+ 
+ static void gil_unlock(void)
+ {
+     EnterCriticalSection(&s_gil_cs);
++#ifdef __SWITCH__
++    if (scrap_gil_profile_enable && gil_main_wait) {
++        const uint64_t begin = gil_holder_start > gil_main_wait ? gil_holder_start : gil_main_wait;
++        gil_profile_record(begin, armGetSystemTick(), GIL_PROFILE_HOLDER);
++    }
++#endif
+     s_gil_serving++;
+     WakeAllConditionVariable(&s_gil_cv);
+     LeaveCriticalSection(&s_gil_cs);

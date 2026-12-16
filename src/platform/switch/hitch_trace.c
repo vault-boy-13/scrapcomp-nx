@@ -4,6 +4,9 @@
 #include <switch.h>
 
 volatile bool scrap_hitch_trace;
+volatile bool scrap_hitch_chain;
+static __thread uint32_t packet;
+static _Atomic uint32_t swap_id;
 volatile struct HitchGpuTiming scrap_hitch_gpu;
 volatile struct HitchFrameTiming scrap_hitch_frames;
 volatile struct {
@@ -29,6 +32,11 @@ volatile struct {
 } scrap_hitch_stacks;
 volatile uint32_t scrap_hitch_stack_request;
 static _Atomic unsigned game_thread_handle, pfifo_thread_handle;
+static _Atomic unsigned game_tid;
+volatile struct {
+    uint32_t latest, errors;
+    HitchThreadFrame records[HITCH_FRAME_CAPACITY];
+} scrap_hitch_thread_frames;
 static _Atomic bool stack_worker_finished;
 static Thread stack_worker;
 static bool stack_worker_open;
@@ -36,7 +44,24 @@ static uint32_t stack_request_seen;
 
 void scrap_hitch_register_game_thread(void)
 {
+    atomic_store(&game_tid, GetCurrentThreadId());
     atomic_store_explicit(&game_thread_handle, threadGetCurHandle(), memory_order_release);
+}
+
+void scrap_hitch_thread_frame(uint64_t tick, uint32_t flip, uint64_t depth_draw_ticks)
+{
+    const Handle game = atomic_load_explicit(&game_thread_handle, memory_order_acquire);
+    const InfoType type = hosversionAtLeast(13, 0, 0) ? InfoType_ThreadTickCount :
+                                                   InfoType_ThreadTickCountDeprecated;
+    HitchThreadFrame row = {.wall_tick = tick, .depth_draw_ticks = depth_draw_ticks, .flip = flip};
+    if (!game || R_FAILED(svcGetInfo(&row.game_ticks, type, game, TickCountInfo_Total)) ||
+        R_FAILED(svcGetInfo(&row.pfifo_ticks, type, CUR_THREAD_HANDLE, TickCountInfo_Total))) {
+        ++scrap_hitch_thread_frames.errors;
+        return;
+    }
+    row.sequence = scrap_hitch_thread_frames.latest + 1;
+    scrap_hitch_thread_frames.records[(row.sequence - 1) % HITCH_FRAME_CAPACITY] = row;
+    scrap_hitch_thread_frames.latest = row.sequence;
 }
 
 static void record_stack(Handle handle, uint32_t target)
@@ -132,12 +157,145 @@ static void record_cpu(uint64_t start, uint64_t end, uintptr_t caller, uint32_t 
 
 extern void __real_nv2a_pb_scan(uint32_t put);
 
+void scrap_chain_event(uint32_t kind, uint64_t start, uint64_t end, uint32_t flip,
+                       uint32_t list)
+{
+    record_cpu(start, end, ((uint64_t)packet << 32) | list, kind, flip);
+}
+
+extern void __real_nv2a_pb_flip_retired(unsigned count);
+void __wrap_nv2a_pb_flip_retired(unsigned count)
+{
+    uint64_t start = count && scrap_hitch_chain && scrap_hitch_trace ? armGetSystemTick() : 0;
+    __real_nv2a_pb_flip_retired(count);
+    if (start) record_cpu(start, armGetSystemTick(), 0, HITCH_RETIRE, count);
+}
+
+extern __thread uint32_t g_esp;
+extern ptrdiff_t g_xbox_mem_offset;
+volatile bool scrap_vb_trace;
+typedef struct {
+    uint64_t start, end;
+    uint32_t seq, resource, source, first, count, wrap, target, before, after, result;
+} VbLock;
+typedef struct {
+    uint64_t start, end;
+    uint32_t seq, source, bytes, payload, scan, reserved;
+} VbRead;
+enum { VB_CAP = 16384 };
+volatile struct { uint32_t latest, errors; VbLock rows[VB_CAP]; } scrap_vb_locks;
+volatile struct { uint32_t latest, errors; VbRead rows[VB_CAP]; } scrap_vb_reads;
+static __thread VbLock request;
+static __thread uint32_t semaphore;
+static _Atomic uint32_t vb_base[2];
+
+static uint32_t vb_progress(void)
+{
+    return semaphore ? *(volatile uint32_t *)(g_xbox_mem_offset + semaphore) : 0;
+}
+
+void scrap_vb_begin(unsigned resource, unsigned source, unsigned first, unsigned count,
+                    unsigned target, unsigned sem, unsigned wrap)
+{
+    uint32_t base = source & 0x0fffffffu;
+    if (base != atomic_load(&vb_base[0])) {
+        atomic_store(&vb_base[1], atomic_load(&vb_base[0]));
+        atomic_store(&vb_base[0], base);
+    }
+    semaphore = sem;
+    request = (VbLock){armGetSystemTick(), 0, 0, resource, source, first, count,
+                       wrap, target, vb_progress(), 0, 0};
+}
+
+void scrap_vb_end(unsigned result)
+{
+    if (!request.start) return;
+    request.end = armGetSystemTick();
+    request.result = result;
+    request.after = vb_progress();
+    request.seq = scrap_vb_locks.latest + 1;
+    scrap_vb_locks.rows[(request.seq-1) % VB_CAP] = request;
+    scrap_vb_locks.latest = request.seq;
+    request.start = 0;
+}
+
+void scrap_vb_read(uint64_t start, uint32_t guest, uint32_t bytes, uint32_t skin)
+{
+    uint32_t pos = guest & 0x0fffffffu;
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t base = atomic_load_explicit(&vb_base[i], memory_order_relaxed);
+        if (!base || pos >= base + 32768*32 || (uint64_t)pos + bytes <= base) continue;
+        uint32_t seq = scrap_vb_reads.latest + 1;
+        scrap_vb_reads.rows[(seq-1) % VB_CAP] = (VbRead){
+            start, armGetSystemTick(), seq, guest, bytes, skin, packet, 0};
+        scrap_vb_reads.latest = seq;
+        return;
+    }
+}
+static __thread uint32_t wait_caller;
+static uint32_t stack_word(uint32_t address)
+{
+    uint32_t result = 0;
+    if (address >= 0x10000 && address <= 0x03fffffc)
+        __builtin_memcpy(&result, (void *)(g_xbox_mem_offset + address), sizeof result);
+    return result;
+}
+extern void __real_sub_002AAFA0(void);
+void __wrap_sub_002AAFA0(void)
+{
+    if (!scrap_hitch_trace) { __real_sub_002AAFA0(); return; }
+    uint32_t previous = wait_caller;
+    wait_caller = stack_word(g_esp);
+    /* XDK 5849 BlockOnTime <- BlockUntilNotBusy <- VertexBuffer::Lock.
+     * Both return addresses must match before reading the outer caller. */
+    if ((wait_caller == 0x2ab374 || wait_caller == 0x2ab383) &&
+        stack_word(g_esp + 12) == 0x2af2be)
+        wait_caller = stack_word(g_esp + 28);
+    __real_sub_002AAFA0();
+    wait_caller = previous;
+}
+extern BOOL __real_SleepConditionVariableCS(PCONDITION_VARIABLE, PCRITICAL_SECTION, DWORD);
+BOOL __wrap_SleepConditionVariableCS(PCONDITION_VARIABLE cv, PCRITICAL_SECTION cs, DWORD ms)
+{
+    if (!scrap_hitch_trace || ms != 4 || GetCurrentThreadId() != atomic_load(&game_tid))
+        return __real_SleepConditionVariableCS(cv, cs, ms);
+    uint64_t site = ((uint64_t)wait_caller << 32) | stack_word(g_esp - 4);
+    uint64_t start = armGetSystemTick();
+    BOOL result = __real_SleepConditionVariableCS(cv, cs, ms);
+    record_cpu(start, armGetSystemTick(), site, HITCH_GUEST_WAIT, result);
+    return result;
+}
+
+/* XDK Swap brackets production of NV097_FLIP_* in the guest. Keep the
+ * guest boundary distinct from the PFIFO and host present timestamps. */
+extern void __real_sub_002A6100(void);
+void __wrap_sub_002A6100(void)
+{
+    const uint64_t start = scrap_hitch_trace ? armGetSystemTick() : 0;
+    const uint32_t id = start && scrap_hitch_chain ? atomic_fetch_add(&swap_id, 1) + 1 : 0;
+    __real_sub_002A6100();
+    if (id) {
+        uint32_t put = *(volatile uint32_t *)(g_xbox_mem_offset + 0xfd800040ull);
+        record_cpu(start, armGetSystemTick(), id, HITCH_GUEST_SWAP, put);
+        return;
+    }
+    if (start)
+        record_cpu(start, armGetSystemTick(), (uintptr_t)__builtin_return_address(0),
+                   HITCH_GUEST_SWAP, 0);
+}
+
 void __wrap_nv2a_pb_scan(uint32_t put)
 {
     if (!atomic_load_explicit(&pfifo_thread_handle, memory_order_relaxed))
         atomic_store_explicit(&pfifo_thread_handle, threadGetCurHandle(), memory_order_release);
     const uint64_t start = scrap_hitch_trace ? armGetSystemTick() : 0;
+    const bool chain = start && scrap_hitch_chain;
+    if (chain) ++packet;
     __real_nv2a_pb_scan(put);
+    if (chain) {
+        record_cpu(start, armGetSystemTick(), packet, HITCH_PFIFO, put);
+        return;
+    }
     if (start)
         record_cpu(start, armGetSystemTick(), (uintptr_t)__builtin_return_address(0), HITCH_PFIFO, put);
 }
@@ -148,7 +306,15 @@ extern DWORD __real_WaitForMultipleObjects(DWORD count, const HANDLE *handles, B
 DWORD __wrap_WaitForSingleObject(HANDLE handle, DWORD timeout)
 {
     const uint64_t start = scrap_hitch_trace && timeout ? armGetSystemTick() : 0;
+    const bool chain = start && scrap_hitch_chain;
     DWORD status = __real_WaitForSingleObject(handle, timeout);
+    if (chain) {
+        if (threadGetCurHandle() == atomic_load(&pfifo_thread_handle) ||
+            GetCurrentThreadId() == atomic_load(&game_tid))
+            record_cpu(start, armGetSystemTick(), ((uint64_t)packet << 32) | (uint32_t)timeout,
+                       HITCH_WAIT_SINGLE, status);
+        return status;
+    }
     if (start) {
         const uint64_t end = armGetSystemTick();
         if (armTicksToNs(end - start) >= 1000000)

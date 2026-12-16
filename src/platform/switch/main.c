@@ -11,6 +11,7 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "firmware_observer.h"
+#include "fps_overlay.h"
 #include "hitch_trace.h"
 #include "kernel.h"
 #include "nv2a_gl.h"
@@ -148,6 +149,7 @@ static void poll_video(void)
 
 void nv2a_host_frame_presented(uint32_t width, uint32_t height)
 {
+    scrap_fps_overlay_frame(width, height, use_deko);
     static unsigned count;
     ++count;
     if (count <= 3 || count % 60 == 0)
@@ -179,7 +181,7 @@ static int configure_diagnostics(void)
         "RECOMP_DEKO_GATHER_IN_UPLOAD", "RECOMP_DEKO_DRAW_OPTIMIZATIONS",
         "RECOMP_DEKO_ORBIT_TRACE",
         "RECOMP_DEKO_TEXTURE_TABLE", "RECOMP_HITCH_TRACE",
-        "RECOMP_GIL_EAGER",
+        "RECOMP_GIL_EAGER", "SCRAP_GUEST_OPT_MASK", "SCRAP_VB_ROTATE",
     };
     FILE *file = fopen(DIAGNOSTICS_FILE, "r");
     if (!file) {
@@ -222,6 +224,37 @@ static int configure_diagnostics(void)
     return valid;
 }
 
+/* Generated hooks are optional when a different guest image fails a source guard. */
+static bool configure_guest_optimizations(void)
+{
+    extern volatile bool scrap_vb_rotate __attribute__((weak));
+    const char *rotate = getenv("SCRAP_VB_ROTATE");
+    if (&scrap_vb_rotate) scrap_vb_rotate = !rotate || !strcmp(rotate, "1");
+    extern volatile bool scrap_native_vtx_formats __attribute__((weak));
+    extern volatile bool scrap_native_d3d_matrix __attribute__((weak));
+    extern volatile bool scrap_native_triangle_store __attribute__((weak));
+    extern volatile bool scrap_inline_leaf __attribute__((weak));
+    extern volatile bool scrap_skin_batch_bounds, scrap_pose_cache;
+    volatile bool *const options[] = {
+        &scrap_native_vtx_formats, &scrap_native_d3d_matrix, &scrap_native_triangle_store,
+        &scrap_skin_batch_bounds, &scrap_inline_leaf, &scrap_pose_cache,
+    };
+    const char *value = getenv("SCRAP_GUEST_OPT_MASK");
+    const unsigned all = (1u << (sizeof options / sizeof *options)) - 1;
+    unsigned long mask = all;
+    if (value) {
+        char *end;
+        mask = strtoul(value, &end, 0);
+        if (end == value || *end || mask > all) {
+            fprintf(stderr, "[BOOT] invalid SCRAP_GUEST_OPT_MASK\n");
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < sizeof options / sizeof *options; ++i)
+        if (options[i]) *options[i] = (mask & (1u << i)) != 0;
+    return true;
+}
+
 static int game_main(void)
 {
     fprintf(stderr, "[BOOT] scrapcomp-nx Switch; expected XBE %s\n", SCRAP_IMAGE_SHA256);
@@ -234,6 +267,7 @@ static int game_main(void)
         return 3;
     }
     fprintf(stderr, "[BOOT] GPU backend: %s\n", backend);
+    if (use_deko && !configure_guest_optimizations()) return 3;
     if (use_deko) scrap_deko_check_library();
     /* Periodic runtime summaries do synchronous SD writes on guest threads. */
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
@@ -328,6 +362,7 @@ int main(void)
     else
         fprintf(stderr, "[INPUT] Switch HID shared memory unavailable; XInput reads will fail closed\n");
 
+    scrap_fps_overlay_init();
     /* The original entry runs inline and needs more native stack than the
      * libnx main thread. Runtime-created guest threads retain their own ABI. */
     pthread_attr_t attr;
@@ -344,5 +379,6 @@ int main(void)
         fprintf(stderr, "[BOOT] game thread: %s\n", strerror(status));
         return 3;
     }
+    scrap_fps_overlay_close();
     return result;
 }

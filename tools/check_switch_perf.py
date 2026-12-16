@@ -235,22 +235,37 @@ def wait_for_clocks(host, active, expected):
         time.sleep(3)
 
 
-def measure(host, out, nro, symbol, active, seconds, expected_clocks=None):
+def measure(host, out, nro, symbol, active, seconds, expected_clocks=None, capture=None):
     wait_for_clocks(host, active, expected_clocks)
     address = locate_buffer(host, nro, symbol, active)
     initial = wait_for_clocks(host, active, expected_clocks)
-    before = scene.request(host, '/screenshot')
-    (out / 'before.jpg').write_bytes(before)
+    failures = {}
+
+    def screenshot(label):
+        try:
+            data = scene.request(host, '/screenshot')
+            raw = scene.gray(data)
+            (out / f'{label}.jpg').write_bytes(data)
+            return raw
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            failures[label] = str(error)
+            return None
+
+    before = screenshot('before')
     header = symbol[1] % FRAME.size
     if header not in FRAME_HEADERS:
         raise RuntimeError(f'Unsupported frame timing header size: {header}')
     counters = struct.Struct('<' + 'I' * (header // 4))
+    if capture:
+        capture(True)
     start, no_alpha_before, *before_counters = counters.unpack(peek(host, address, header))
     print(f'Measuring {seconds:g} s on PID {active["pid"]}.', flush=True)
     now = time.monotonic()
     time.sleep(seconds)
     stop, no_alpha_after, *after_counters = counters.unpack(peek(host, address, header))
     elapsed = time.monotonic() - now
+    if capture:
+        capture(False)
     final = get(host, '/telemetry')
     save_json(out / 'telemetry.json', {'start': initial, 'end': final})
     if final['process'] != active:
@@ -259,10 +274,9 @@ def measure(host, out, nro, symbol, active, seconds, expected_clocks=None):
         raise ClockMismatch('Switch clocks changed during the timed window')
     records = list(read_records(host, address, symbol[1], start, stop))
     save_json(out / 'frames.json', records)
-    after = scene.request(host, '/screenshot')
-    (out / 'after.jpg').write_bytes(after)
-    smear = [name for name, image in (('before', before), ('after', after))
-             if scene.edge_smear(scene.gray(image))]
+    after = screenshot('after')
+    smear = [name for name, raw in (('before', before), ('after', after))
+             if raw is not None and scene.edge_smear(raw)]
     metrics = summarize(records, elapsed)
     metrics['no_alpha_draws_per_frame'] = ((no_alpha_after - no_alpha_before) & 0xFFFFFFFF) / metrics['frames']
     if after_counters:
@@ -271,9 +285,10 @@ def measure(host, out, nro, symbol, active, seconds, expected_clocks=None):
     if len(before_counters) >= 3:
         metrics['shadow_pairs_per_frame'] = ((after_counters[2] - before_counters[2]) & 0xFFFFFFFF) / metrics['frames']
         metrics['shadow_queued_per_frame'] = ((after_counters[3] - before_counters[3]) & 0xFFFFFFFF) / metrics['frames']
+    visual_check = 'unavailable' if failures else 'repeat_edge_smear' if len(smear) == 2 else 'passed'
     return {'metrics': metrics, 'clocks': final['clocks'],
-            'process': active, 'edge_smear': smear,
-            'check': 'repeat_edge_smear' if len(smear) == 2 else 'passed'}
+            'process': active, 'edge_smear': smear, 'screenshot_errors': failures,
+            'check': visual_check}
 
 
 def previous_comparable(out, report):
@@ -289,7 +304,7 @@ def previous_comparable(out, report):
             baseline = read_json(path)
         except (OSError, ValueError):
             continue
-        if (baseline['check'] != 'passed'
+        if (baseline.get('frame_chain') or baseline['check'] != 'passed'
                 or baseline['nro_sha256'] == report['nro_sha256']
                 or baseline['shader_sha256'] != report['shader_sha256']
                 or baseline['clocks'] != report['clocks']):
@@ -300,10 +315,13 @@ def previous_comparable(out, report):
                 > 0.05 * current['draws_per_frame']):
             continue
         if observed is None:
-            observed = scene.gray((out / 'before.jpg').read_bytes())
+            try:
+                observed = scene.gray((out / 'before.jpg').read_bytes())
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                return None
         try:
             reference = scene.gray((path.parent / 'before.jpg').read_bytes())
-        except (OSError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             continue
         scores = [scene.resemblance(observed, region, scene.edges(reference, region))
                   for region in regions]
@@ -352,11 +370,16 @@ def run(args, out):
         time.sleep(args.settle)
     if not active['running'] or active['titleId'] != scene.TITLE:
         raise RuntimeError('Scrapland is no longer active')
-    report = measure(host, out, nro, symbol, active, args.seconds, STOCK_CLOCKS if args.stock else None)
+    if args.frame_chain:
+        from switch_frame_chain import capture_chain
+        report = capture_chain(sys.modules[__name__], host, out, manifest, nro, symbol, active,
+                               args.seconds, args.stream_ranges)
+    else:
+        report = measure(host, out, nro, symbol, active, args.seconds, STOCK_CLOCKS if args.stock else None)
     report.update(nro_sha256=expected, shader_sha256=shaders['hash'],
                   no_alpha_shader_sha256=no_alpha_receipt['hash'] if no_alpha_receipt else None,
                   route='continue' if navigate else 'live')
-    report['baseline'] = previous_comparable(out, report)
+    report['baseline'] = None if args.frame_chain else previous_comparable(out, report)
     save_json(out / 'report.json', report)
     print(json.dumps(report, indent=2), flush=True)
     return 0 if report['check'] == 'passed' else 2
@@ -372,12 +395,21 @@ def main():
     parser.add_argument('--seconds', type=float, default=12)
     parser.add_argument('--settle', type=float, default=5)
     parser.add_argument('--stock', action='store_true', help='Accept only 1020/307.2/1331.2 MHz handheld clocks')
+    parser.add_argument('--frame-chain', action='store_true', help='Stock control then linked trace (3–4 s each)')
+    parser.add_argument('--stream-ranges', action='store_true', help='Include dynamic VB lock and PFIFO upload ranges')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--live', action='store_true', help='Measure the running NRO without building or sending input')
     mode.add_argument('--restart', action='store_true', help='Reload Continue even if the NRO already matches')
     mode.add_argument('--continue', dest='continue_menu', action='store_true',
                       help='Resume navigating the active title or menu to Continue')
     args = parser.parse_args()
+    if args.stream_ranges and not args.frame_chain:
+        parser.error('--stream-ranges requires --frame-chain')
+    if args.frame_chain and not 3 <= args.seconds <= 4:
+        parser.error('--frame-chain requires --seconds 3 or 4')
+    if args.frame_chain:
+        from switch_frame_chain import trace_request
+        scene.request = trace_request
     if not 3 <= args.seconds <= 15 or not 0 <= args.settle <= 30:
         parser.error('Use 3–15 seconds for the sample and 0–30 seconds to settle')
     if args.live and args.no_alpha_shaders:

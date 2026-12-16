@@ -104,6 +104,8 @@
     "patches/runtime/0068-nv2a-dot-st-unsigned-rgb.patch": "5116eba0dd9462b2ba6d1ab7a168c2139631d5c9a373f5d52c55b4d77d146755",
     "patches/runtime/0069-nv2a-fixed-function-fog.patch": "e1baf1a437b0ff337b2df8727edd29386782f4b2a7f8644471940373a36b2536",
     "patches/runtime/0070-nv2a-dot-rgb-mapping.patch": "bcc28614a3636ae1500533bfbe14cd235ce02a00cc4cce3a0726f60cf1e29ff6",
+    "patches/runtime/0071-deferred-draw-vertices.patch": "1374ea8bda72aee818445bdfbfd0a32f60f8e238cff8015974197eab00e4667c",
+    "patches/runtime/0072-switch-gil-timing.patch": "87dbd79b2500e80ee3cfd2c496590ebe33895b9a38546c7649110b84e34492e6",
     "patches/xemu-dsp/0001-native-fractional-multiply.patch": "be1e5e4f602122cad51dd9cd69dfc2b07fdc103aaed08e01e0e8144bd4d6e3ba",
     "patches/xemu-dsp/0002-fast-interpreter-hot-paths.patch": "5439bab8302f521509a903a7eb13507b95a5a349a1198b751a07d9aebd15ac34",
     "patches/xemu-dsp/0003-specialize-gp-parallel-move.patch": "6369028dacad7834eef0ae04dba8326a6214bb487305be5f44d6487bff0fb1ff",

@@ -1,0 +1,96 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index 37e5c84..97f128e 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -175,6 +175,7 @@ typedef struct {
+     uint32_t        native_vertex_bytes;
+     Nv2aNativeVertexStream native_streams[NV2A_RAW_NATIVE_STREAMS];
+     uint32_t        index_base;     /* zero for already rebased indices */
++    uint32_t        draw_payload;   /* Optional backend payload of SET_BEGIN_END. */
+     uint64_t        trace_index_ticks, trace_cull_ticks, trace_raw_ticks;
+     uint32_t        trace_prefetched_indices;
+ } Nv2aRawBatch;
+@@ -203,8 +204,15 @@ typedef struct {
+     void (*short3_bounds)(const uint8_t *source, uint32_t vertices, uint32_t stride,
+                           float minimum[3], float maximum[3],
+                           void (*compute)(const uint8_t *, uint32_t, uint32_t, float *, float *));
++    /* A tagged draw can produce its vertices on the GPU. Prepare receives
++     * the layout before CPU gather and may materialize the vertices instead. */
++    void (*prepare_deferred_draw)(Nv2aRawBatch *batch);
++    void (*retire_deferred_draw)(uint32_t payload);
+ } Nv2aBackend;
+ 
++#define NV2A_BACKEND_DRAW_PAYLOAD_TAG 0x53000000u
++#define NV2A_BACKEND_DRAW_PAYLOAD_MASK 0x000fffffu
++
+ /* Allocate and fill the packed destination synchronously inside draw_raw. */
+ #define NV2A_BACKEND_RAW_GATHER_IN_UPLOAD 0x80u
+ #define NV2A_BACKEND_RAW_SELECT_INPUTS 0x100u
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 8014b34..2833d12 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -261,6 +261,7 @@ typedef struct {
+ static struct {
+     VertexAttr attr[NV_VERTEX_ATTRS];
+     uint32_t   prim;                    /* SET_BEGIN_END parameter, 0 = ended */
++    uint32_t   draw_payload;
+     uint32_t   idx[NV_MAX_INDICES];   /* DRAW_ARRAYS starts are 24-bit */
+     uint32_t   idx_count;
+     uint32_t   idx_range_count, idx_range_lo, idx_range_hi;
+@@ -3601,7 +3602,7 @@ static void raw_batch(void)
+ #if NV2A_RAW_NEON
+     const uint64_t cull_start = trace ? armGetSystemTick() : 0;
+ #endif
+-    const int culled = cull_batch(lo, nv);
++    const int culled = !s_gpu.draw_payload && cull_batch(lo, nv);
+ #if NV2A_RAW_NEON
+     const uint64_t cull_end = trace ? armGetSystemTick() : 0;
+ #endif
+@@ -3637,6 +3638,7 @@ static void raw_batch(void)
+             present |= (uint16_t)(1u << a);
+     memset(&rb, 0, sizeof rb);
+     rb.prim = s_gpu.prim;
++    rb.draw_payload = s_gpu.draw_payload;
+     rb.vertex_count = nv;
+     rb.attr_present = present;
+     rb.regs = s_reg;
+@@ -3668,9 +3670,11 @@ static void raw_batch(void)
+             return;
+         rb.attrs = s_raw_attrs;
+     }
++    if (rb.attr_packed && (s_backend->flags & NV2A_BACKEND_RAW_NATIVE))
++        raw_native_vertices(&rb, present, lo, nv);
++    if (rb.draw_payload)
++        s_backend->prepare_deferred_draw(&rb);
+     if (rb.attr_packed) {
+-        if (s_backend->flags & NV2A_BACKEND_RAW_NATIVE)
+-            raw_native_vertices(&rb, present, lo, nv);
+         if (!rb.gather_packed)
+             gather_packed_float(lo, nv, present & (uint16_t)~rb.attr_native, s_raw_attrs);
+     } else if (raw_direct_on()) {
+@@ -4706,6 +4710,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+ 
+     case NV097_SET_BEGIN_END:
+         if (param) {
++            if (s_gpu.draw_payload)
++                s_backend->retire_deferred_draw(s_gpu.draw_payload);
++            s_gpu.draw_payload = 0;
++            if ((param & 0xff000000u) == NV2A_BACKEND_DRAW_PAYLOAD_TAG && s_backend &&
++                s_backend->prepare_deferred_draw && s_backend->retire_deferred_draw) {
++                s_gpu.draw_payload = (param >> 4) & NV2A_BACKEND_DRAW_PAYLOAD_MASK;
++                param &= 0xfu;
++            }
+             s_gpu.prim = param;
+             s_gpu.idx_count = 0;
+             s_gpu.idx_range_count = 0;
+@@ -4721,6 +4733,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+                 draw_inline_array();
+             else
+                 draw_primitive();
++            if (s_gpu.draw_payload)
++                s_backend->retire_deferred_draw(s_gpu.draw_payload);
++            s_gpu.draw_payload = 0;
+             s_gpu.prim = 0;
+             s_gpu.inline_count = 0;
+             s_gpu.imm_count = 0;

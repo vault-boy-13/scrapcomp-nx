@@ -235,15 +235,24 @@ def run(host, references, out, seconds, sleep_on_success, pause_reference=None):
     return 0
 
 
+def add_host_argument(parser):
+    local = ROOT / 'config/workspace.local.json'
+    config = json.loads(local.read_text(encoding='utf-8')) if local.exists() else {}
+    parser.add_argument('--host', default=config.get('switch_host'),
+                        help='Switch diagnostic endpoint, e.g. http://switch.local:4150')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host', default='http://192.168.0.14:4150')
+    add_host_argument(parser)
     parser.add_argument('--references', type=Path, default=REFERENCES)
     parser.add_argument('--seconds', type=int, default=180)
     parser.add_argument('--pause', action='store_true', help='Open the pause menu before monitoring')
     parser.add_argument('--pause-reference', type=Path, default=PAUSE_REFERENCE)
     parser.add_argument('--sleep-on-success', action='store_true')
     args = parser.parse_args()
+    if not args.host:
+        parser.error("--host or switch_host in config/workspace.local.json is required")
     if args.seconds < 60:
         parser.error('--seconds must be at least 60')
     out = ROOT / 'runs/switch/continue-check' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')

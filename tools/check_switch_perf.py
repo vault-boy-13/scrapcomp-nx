@@ -387,7 +387,7 @@ def run(args, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host', default='http://192.168.0.14:4150')
+    scene.add_host_argument(parser)
     parser.add_argument('--manifest', type=Path, default=BUILD / 'manifest.json')
     parser.add_argument('--references', type=Path, default=scene.REFERENCES)
     parser.add_argument('--scene-reference', type=Path, default=REFERENCE)
@@ -403,6 +403,8 @@ def main():
     mode.add_argument('--continue', dest='continue_menu', action='store_true',
                       help='Resume navigating the active title or menu to Continue')
     args = parser.parse_args()
+    if not args.host:
+        parser.error("--host or switch_host in config/workspace.local.json is required")
     if args.stream_ranges and not args.frame_chain:
         parser.error('--stream-ranges requires --frame-chain')
     if args.frame_chain and not 3 <= args.seconds <= 4:

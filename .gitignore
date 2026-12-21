@@ -31,6 +31,16 @@ title.keys
 /generated/
 /artifacts/
 /runs/
+/outputs/
+# Keep loose game images and compiled console outputs out of Git.
+*.xbe
+*.iso
+*.nro
+*.nsp
+*.xci
+*.xpr
+*.xbx
+*.xmv
 # Native runtime default log when the diagnostic EXE is launched manually.
 /xbox_kernel.log
 /.cache/

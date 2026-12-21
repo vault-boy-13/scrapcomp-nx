@@ -346,6 +346,9 @@ static void *game_thread(void *arg)
     return NULL;
 }
 
+void scrap_pace_start(void);
+void scrap_pace_stop(void);
+
 int main(void)
 {
     if ((mkdir(APP_DIR, 0777) && errno != EEXIST) ||
@@ -363,6 +366,7 @@ int main(void)
         fprintf(stderr, "[INPUT] Switch HID shared memory unavailable; XInput reads will fail closed\n");
 
     scrap_fps_overlay_init();
+    scrap_pace_start();
     /* The original entry runs inline and needs more native stack than the
      * libnx main thread. Runtime-created guest threads retain their own ABI. */
     pthread_attr_t attr;
@@ -379,6 +383,7 @@ int main(void)
         fprintf(stderr, "[BOOT] game thread: %s\n", strerror(status));
         return 3;
     }
+    scrap_pace_stop();
     scrap_fps_overlay_close();
     return result;
 }

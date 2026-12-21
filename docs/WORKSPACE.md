@@ -1,8 +1,14 @@
 # Рабочая область scrapcomp-nx
 
+[Switch scene profiles / Профили сцен Switch](SCENE_PROFILES.md)
+
 Подготовлена 19 ноября 2026. Платформа входного executable — **Xbox Original (x86/XDK 5849)**. ReXGlue/Xenos и SDK Xbox 360 в этот каркас не включены.
 
-## Что работает
+## Игра на Switch
+
+Игровая цель `scrapcomp_switch` собирается в NRO для ARM64 и использует deko3d. На физической консоли проверены загрузка сохранения, перемещение пешком и полёт. [Отчёт о проверках](STATUS.md) отдельно описывает экспериментальную сборку panel22. Команда `build-game-switch` собирает цель из репозитория и не воспроизводит локальные эксперименты panel22.
+
+## Инструменты и первые проверки окружения
 
 | Компонент | Состояние |
 |---|---|
@@ -157,6 +163,8 @@ xboxrecomp. `RECOMP_GIL_EAGER=0` возвращает исходный режи�
 rtk proxy .venv/Scripts/python.exe -B -u tools/check_switch_perf.py
 ```
 
+Ключ "switch_host" в локальном config/workspace.local.json задаёт адрес диагностической службы Switch. Адрес также можно передать явно через --host. Скрипты диагностики используют локальные контрольные снимки. Укажите их каталог через --references, а снимок сцены для замера через --scene-reference.
+
 Сценарий собирает NRO, когда изменились входы сборки, и отправляет его на SD
 при новом SHA-256. После загрузки через «Продолжить» он даёт сцене
 стабилизироваться и записывает 12 секунд таймингов. При совпадении NRO и уже
@@ -249,7 +257,7 @@ rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-ryubing.
 
 Частота кадров эмулятора не определяет частоты или скорость Switch. Homebrew boots и service stubs эмулятора также не заменяют проверки memory aliases, unaligned atomics, IPC и scheduling на устройстве.
 
-## Подтверждённые проверки и текущий предел
+## Первые проверки инструментов и генерации кода
 
 - `workspace_probe.exe`: native compile/link и 65 536 spread/compact checks реального swizzle helper прошли.
 - 24 tests и 2 subtests выбранных donor tests прошли: atomics/MMIO/fallthrough/XMM/x87 classification/runtime helpers. x87 fixture действительно компилируется и исполняется native C compiler.
@@ -262,7 +270,7 @@ rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/run-ryubing.
 
 Числа из первого прохода относятся к начальной разметке XBE. Текущий
 `scrapcomp_switch` собирает lifted C для ARM64 и проходит до управляемой
-сцены в Ryubing. В актуальной строгой сборке 197 неразрешённых переходов
+сцены в Ryubing. В проверенной на этом этапе строгой сборке 197 неразрешённых переходов
 останавливают выполнение при первом обращении.
 
 Машиночитаемая итоговая сводка сохраняется локально в `reports/workspace-validation.json` и не публикуется. Её можно пересобрать из существующих результатов командой `rtk proxy .venv\Scripts\python.exe tools/summarize_workspace.py`; это проверка наличия доказательств, а не повторный запуск тестов.

@@ -20,7 +20,11 @@ def build_inputs(base, gp_aot=False):
     paths = [ROOT / path for path in (
         'CMakeLists.txt', 'cmake/RealDsp.cmake', 'cmake/SwitchGame.cmake',
         'cmake/SwitchSkinning.cmake', 'cmake/SwitchVertexStreams.cmake',
-        'cmake/SwitchGuestFast.cmake',
+        'cmake/SwitchGuestFast.cmake', 'cmake/SwitchProfiles.cmake',
+        'tools/switch_identity.py', 'tools/scene_catalog.py', 'tools/switch_profiles.py',
+        'tools/prepare_deko_replay.py', 'tools/room_geometry.py',
+        'config/scrapland/scene_overrides.json', 'original/Default.xbe',
+        'original/UDATA/454c0001/TitleImage.xbx', 'original/Data.packed',
         'cmake/switch-toolchain.cmake', 'tools/build-switch.sh',
         'tools/game_switch.py', 'tools/game_host.py', 'tools/workspace.py',
         'tools/fetch_xemu_dsp.py',
@@ -66,6 +70,8 @@ def build():
         raise RuntimeError('Switch inputs changed during compilation; rebuild')
     if any(ws.digest(portlibs / f'lib{name}.a') != digest for name, digest in codec_inputs.items()):
         raise RuntimeError('Native WMV2 libraries changed during compilation; rebuild')
+    from switch_identity import verify
+    verify(BUILD / (STEM + '.nro'))
     outputs = {name: ws.digest(BUILD / name) for name in OUTPUTS}
     build_id = outputs[STEM + '.nro']
     archive = ROOT / 'artifacts' / 'switch-game' / build_id / outputs[STEM + '.elf']

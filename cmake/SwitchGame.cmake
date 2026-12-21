@@ -20,6 +20,7 @@ if(NOT SCRAP_SWITCH_GAME_SOURCES)
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/SwitchSkinning.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SwitchGuestFast.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SwitchProfiles.cmake")
 
 function(scrap_switch_embed_shader name source stage)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/${source}")
@@ -42,6 +43,8 @@ scrap_switch_embed_shader(skinning_comp skinning.comp comp)
 
 add_executable(scrapcomp_switch
     src/platform/switch/main.c
+    src/platform/switch/profiles/panel.c
+    src/platform/switch/profiles/adaptive.c
     src/platform/switch/matrix.c
     src/platform/switch/diagnostics.c
     src/platform/switch/fps_overlay.c
@@ -104,6 +107,9 @@ if(SCRAP_SWITCH_NATIVE_XMV)
         INCLUDE_DIRECTORIES "${SCRAP_XMV_DKP}/portlibs/switch/include")
     target_link_libraries(scrapcomp_switch PRIVATE avcodec swresample avutil dav1d bz2 z nx m)
 endif()
-nx_generate_nacp(OUTPUT "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp"
-    NAME "Scrapland (Xbox recomp)" AUTHOR "scrapcomp-nx contributors" VERSION "0.1.0")
-nx_create_nro(scrapcomp_switch NACP "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp")
+set_property(SOURCE src/platform/switch/nv2a_deko.c APPEND PROPERTY INCLUDE_DIRECTORIES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/profiles" "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_options(scrapcomp_switch PRIVATE
+    "-Wl,--wrap=xbox_nx_pad_read,--wrap=padUpdate,--wrap=nv2a_host_frame_presented")
+nx_create_nro(scrapcomp_switch NACP "${CMAKE_BINARY_DIR}/scrapcomp_switch.nacp"
+    ICON "${CMAKE_BINARY_DIR}/scrapcomp_switch.jpg")

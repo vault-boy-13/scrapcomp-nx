@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
+#include "panel.h"
 
 #define SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders.bin"
 #define USAGE_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders-usage.bin"
@@ -40,6 +41,7 @@ typedef struct {
     DkMemBlock memory;
     DkImageFormat format;
     uint32_t width, height, size;
+    bool main_view;
 } Image;
 typedef struct {
     Image image;
@@ -191,7 +193,8 @@ static bool trace_transfers;
 static unsigned sync_io_after;
 static bool decode_bc;
 static bool profile_render, reuse_state, compact_vertices;
-static DkShader depth_vertex, skinning_compute;
+#include "profile_shaders.inc"
+static DkShader depth_vertex, skinning_compute, world_vertex, zonly_vertex;
 static const DkShader *bound_vertex, *bound_fragment;
 static DkGpuAddr bound_color, bound_depth;
 static bool bound_layout;
@@ -622,7 +625,7 @@ static Image *target_get(TargetList *list, uint32_t va, uint32_t w, uint32_t h, 
     if (existing && existing->format != format)
         fail("guest surface format changed at the same address", va);
     if (existing && existing->width >= w && existing->height >= h) return existing;
-    if (!w || !h || w > 2048 || h > 2048) fail("invalid surface extent", va);
+    if (!w || !h || w > 2560 || h > 2048) fail("invalid surface extent", va);
     bool color = list == &colors;
     Image replacement = make_image(w, h, format, DkImageFlags_UsageRender |
                                     (color ? DkImageFlags_Usage2DEngine : 0));
@@ -770,6 +773,8 @@ static void load_programs(void)
     if (fgetc(file) != EOF || ferror(file) || fclose(file)) fail("invalid shader library tail", 0);
     load_no_alpha_fragments(&at);
     extern const uint8_t _binary_nv2a_depth_vert_dksh_start[], _binary_nv2a_depth_vert_dksh_end[];
+    place_shader(world_bin,&world_vertex,sizeof world_bin,&at);
+    place_shader(zonly_bin,&zonly_vertex,sizeof zonly_bin,&at);
     place_shader(_binary_nv2a_depth_vert_dksh_start, &depth_vertex,
                  _binary_nv2a_depth_vert_dksh_end - _binary_nv2a_depth_vert_dksh_start, &at);
     if (scrap_gpu_skinning) {
@@ -907,9 +912,26 @@ static void bind_scissor(const DkScissor *clip)
     bound_scissor_valid = true;
 }
 
+static void distance_begin(void);
+#include "scale.h"
 static void present(Image *image, uint32_t w, uint32_t h)
 {
+    extern unsigned hud_log[128][8],hud_pending[128][8];
+    if(panel_hud()!=100)memcpy(hud_log,hud_pending,sizeof hud_log);
+    distance_begin();
+    if(image&&image->main_view)panel_actual(image->width,image->height);
+    panel_tick();
     reserve(0);
+    extern unsigned surface_frame[1025][8],surface_pending[1025][8];
+    static unsigned seq_surface;
+    if((++seq_surface%30)==0){
+        unsigned n=surface_pending[0][1];
+        memcpy(surface_frame+1,surface_pending+1,n*sizeof(surface_frame[0]));
+        surface_frame[0][1]=n;surface_frame[0][0]=seq_surface;
+    }
+    surface_pending[0][1]=0;
+    bool game_frame=image&&image->main_view;
+    image=panel_resolve(image);
     const bool hitch = scrap_hitch_trace;
     uint64_t t0 = profile_render || hitch ? armGetSystemTick() : 0;
     int slot = dkQueueAcquireImage(queue, swapchain);
@@ -946,8 +968,20 @@ static void present(Image *image, uint32_t w, uint32_t h)
         dkCmdBufBarrier(commands, DkBarrier_Full, 0);
         dkCmdBufBlitImage(commands, &src, &from, &dst, &to, DkBlitFlag_FilterLinear, 0);
     }
+    // Replicate an interior column over the unstable half-texel seam.
+    if(game_frame && to.width==SCREEN_W && image->width>=640){
+        DkImageView src,dst;
+        dkImageViewDefaults(&src,&image->image);
+        dkImageViewDefaults(&dst,&out->image);
+        unsigned x=(image->width*8u+SCREEN_W-1)/SCREEN_W;
+        DkImageRect column={x,0,0,1,image->height,1},edge=to;
+        edge.width=6;
+        dkCmdBufBlitImage(commands,&src,&column,&dst,&edge,DkBlitFlag_FilterLinear,0);
+    }
+    panel_composite(out);
     submit();
     uint64_t enter = hitch && scrap_hitch_chain ? armGetSystemTick() : 0;
+    panel_wait();
     dkQueuePresentImage(queue, swapchain, slot);
     if (enter) scrap_chain_event(HITCH_PRESENT, enter, armGetSystemTick(), flips + 1, 0);
     if (profile_render) {
@@ -1033,6 +1067,7 @@ static unsigned p95_interval(void)
     return 1000;
 }
 
+unsigned slow_frames[129][8];
 static void flip(void)
 {
     flush_shadows();
@@ -1052,6 +1087,24 @@ static void flip(void)
     deko_frame_timings.unchanged_state_skips = unchanged_state_skips;
     deko_frame_timings.shadow_pairs = shadow_pairs;
     deko_frame_timings.shadow_queued = shadow_queued;
+    const volatile FrameTiming *current=&deko_frame_timings.records[(sequence-1)%FRAME_TIMING_CAPACITY];
+    const volatile FrameTiming *previous=&deko_frame_timings.records[(sequence-2)%FRAME_TIMING_CAPACITY];
+    unsigned scene=panel_world();
+    unsigned cap=panel_cap();
+    uint64_t frame_interval_ticks=current->ticks-previous->ticks;
+    if(scene && sequence>1 && frame_interval_ticks>24000000ull/(cap?cap:30) && frame_interval_ticks<19200000ull){
+        unsigned index=slow_frames[0][0];
+        unsigned *row=slow_frames[1+index%128];
+        row[0]=sequence;
+        row[1]=scene;
+        row[2]=frame_interval_ticks;
+        row[3]=current->fence_ticks-previous->fence_ticks;
+        row[4]=current->draws-previous->draws;
+        row[5]=current->submits-previous->submits;
+        row[6]=cap;
+        row[7]=current->width<<16|current->height;
+        slow_frames[0][0]=index+1;
+    }
     deko_frame_timings.latest = sequence;
     if (scrap_hitch_trace) {
         scrap_hitch_poll_stacks();
@@ -1086,6 +1139,7 @@ static void flip(void)
     orbit_trace_flip();
     if (last_color && drawn && dump_interval && flips % dump_interval == 0)
         dump_surface(last_color);
+    panel_resize();
     if (!profile_render) return;
     static uint64_t last;
     static unsigned last_drawn, last_flips, last_submissions, last_textures;
@@ -1160,11 +1214,14 @@ static Image *render_target(const Nv2aSurface *surface, uint32_t zeta, uint32_t 
         fail("unsupported render-target pixel size", surface->bytes_per_pixel);
     uint32_t w = surface->pitch / 4, h = surface->clip_y + surface->height;
     if (w < surface->clip_x + surface->width) w = surface->clip_x + surface->width;
+    bool game=w==640&&h<=480;
+    if(game){w=sample_w;h=sample_h;}
     Image *color = target_get(&colors, surface->color_va, w, h, DkImageFormat_BGRA8_Unorm);
     Image *known = zeta && !zmax ? find(&depths, zeta) : NULL;
     DkImageFormat zformat = zmax == 65535 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
     *depth = zeta ? target_get(&depths, zeta, color->width, color->height,
                      zmax ? zformat : known ? known->format : DkImageFormat_Z24S8) : NULL;
+    if(game){color->main_view=true;if(*depth)(*depth)->main_view=true;}
     last_color = color;
     last_aa_x = surface->aa_sx ? surface->aa_sx : 1;
     last_aa_y = surface->aa_sy ? surface->aa_sy : 1;
@@ -1192,6 +1249,12 @@ static void clear(const Nv2aSurface *surface, const Nv2aRenderState *rs,
     if (hz || vt) {
         uint32_t left = (hz & 65535) * last_aa_x, top = (vt & 65535) * last_aa_y;
         uint32_t right = ((hz >> 16) + 1) * last_aa_x, bottom = ((vt >> 16) + 1) * last_aa_y;
+        left=panel_x(color,left);top=panel_y(color,top);
+        right=panel_x(color,right);bottom=panel_y(color,bottom);
+        if(color->main_view&&xbox_video_widescreen()&&panel_hud()!=100&&top>color->height/2&&right>left&&right-left<color->width/3){
+            unsigned p=panel_hud(),offset=color->width*(100-p)*(left<color->width/2?48:592)/640;
+            left=(offset+left*p+50)/100;right=(offset+right*p+50)/100;
+        }
         if (right > color->width) right = color->width;
         if (bottom > color->height) bottom = color->height;
         if (right > left && bottom > top)
@@ -1380,8 +1443,10 @@ static void draw_state(const Nv2aRawBatch *b, const Image *color, const Image *d
     bind_depth_stencil(b->regs, depth, two_sided);
     DkScissor clip = full(color);
     uint32_t x = b->surface.clip_x, y = b->surface.clip_y;
-    if (x + b->surface.width <= color->width && y + b->surface.height <= color->height)
-        clip = (DkScissor){x, y, b->surface.width, b->surface.height};
+    unsigned x2=panel_x(color,x+b->surface.width),y2=panel_y(color,y+b->surface.height);
+    x=panel_x(color,x);y=panel_y(color,y);
+    if(x2<=color->width&&y2<=color->height&&x2>x&&y2>y)
+        clip=(DkScissor){x,y,x2-x,y2-y};
     bind_scissor(&clip);
 }
 
@@ -1611,8 +1676,9 @@ static void bind_textures(TextureStage *stages, const Image *target, FragmentUni
             uniforms->scale[i][1] = 1.0f / t->source.height;
         }
         if (t->render_target) {
-            uniforms->scale[i][0] *= (float)t->source.width / t->image->width;
-            uniforms->scale[i][1] *= (float)t->source.height / t->image->height;
+            bool scaled=t->feedback?target->main_view:t->image->main_view;
+            uniforms->scale[i][0]*=(float)t->source.width/(scaled?640:t->image->width);
+            uniforms->scale[i][1]*=(float)t->source.height/(scaled?480:t->image->height);
         }
         texture_descriptors(t, &view, (DkImageDescriptor *)images_cpu + i,
                             (DkSamplerDescriptor *)samplers_cpu + i);
@@ -2128,9 +2194,12 @@ static void prepare_fragment_inputs(FragmentUniforms *fragment, const uint32_t *
         fragment->fog[i] = ((r[0x2a8 / 4] >> (i * 8)) & 255) / 255.0f;
 }
 
+#include "hud.h"
+#include "distance_gpu.h"
 static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
 {
     if (!b->vertex_count || !b->index_count) return;
+    if(club_skip(b))return;
     const bool trace = deko_backend.flags & NV2A_BACKEND_RAW_TRACE;
     const bool hitch = scrap_hitch_trace;
     uint64_t start = (profile_render || trace || hitch) ? armGetSystemTick() : 0;
@@ -2193,6 +2262,8 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     const DkShader *fragment_shader = no_alpha ? program->fragment_no_alpha : &program->fragment;
     if (depth_only) fragment_shader = NULL;
     const DkShader *vertex_shader = position_only ? &depth_vertex : &program->vertex;
+    if (color->main_view && depth && b->xform==1)
+        vertex_shader = position_only ? &zonly_vertex : &world_vertex;
     if (bound_vertex != vertex_shader || bound_fragment != fragment_shader) {
         texture_binding.valid = false;
         texture_table.handles_valid = false;
@@ -2207,7 +2278,7 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     FragmentUniforms fragment;
     if (!depth_only) prepare_fragment_inputs(&fragment, r, alpha_func, stages, color, table);
     VertexUniforms vertex = {
-        .surf = {2.0f / color->width, 2.0f / color->height, 1.0f / zmax_of(r[0x208 / 4]), 0},
+        .surf = {2.0f / (color->main_view?640:color->width), 2.0f / (color->main_view?480:color->height), 1.0f / zmax_of(r[0x208 / 4]), 0},
         .aa = {last_aa_x, last_aa_y}, .transform = b->xform == 1,
     };
     memcpy(vertex.matrix, b->composite, sizeof vertex.matrix);
@@ -2265,8 +2336,13 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     };
     if (!b->prim || b->prim >= sizeof topology / sizeof topology[0])
         fail("unsupported primitive", b->prim);
+    unsigned corrected=hud_begin(b,color,stages,depth_only);
+    if(corrected)hud_part(color,corrected);
+    bool fading=distance_fade(b,color);
     dkCmdBufDrawIndexed(commands, topology[b->prim], b->index_count, 1, 0,
                         gpu_rebase ? -(int32_t)b->index_base : 0, 0);
+    if(fading)dkCmdBufSetPolygonStipple(commands,NULL);
+    if(corrected)hud_end(color);
     if (gpu_rebase) deko_gpu_geometry.rebased_indices += b->index_count;
     if (hitch) {
         const uint64_t elapsed = armGetSystemTick() - start;

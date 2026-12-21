@@ -1,24 +1,22 @@
 # Scrapland for Nintendo Switch — scrapcomp-nx
 
-[English](#english) · [Русский](#русский)
+**scrapcomp-nx** is an unofficial Nintendo Switch homebrew port of **Scrapland**. It uses static recompilation to translate the original Xbox game's x86 code into C and compile it for ARM64. The Switch renderer processes Xbox NV2A graphics commands through deko3d.
+
+[English](#english) · [Русский](#русский) · [Hardware tests / Замеры на Switch](docs/STATUS.md) · [Scene profiles / Профили сцен](docs/SCENE_PROFILES.md)
 
 ## English
 
-An unofficial static recompilation of **Scrapland**, bringing the **original Xbox version** to **Nintendo Switch**.
+**Playable on a physical Nintendo Switch.** Testers have loaded saves, explored on foot, boarded a ship in Parking and flown into open space. Testing also covers Orbit and the dance floor in GamblinDen.
 
-The goal is to translate the original Xbox executable's x86 code into C, compile it for ARM64, and run the game through an adapted runtime on Nintendo Switch.
+> **Availability** — This is a development repository. There is no public NRO release. You need your own lawfully obtained copy of the original Xbox game. The project targets the [Xbox executable](config/scrapland/image.json), not the PC remaster.
 
-> [!IMPORTANT]
-> **The game is playable on a physical Nintendo Switch with elevated clocks.** Performance at stock clocks remains too low for smooth play, and some textures are still rendered incorrectly. These are active areas of work; a complete-game playthrough is not claimed.
->
-> **No game files are distributed.** Working with the project requires your own lawfully obtained copy of the original Xbox game.
+### What works and what still needs testing
 
-### Current status
+- **Rendering.** The in-game panel adjusts internal resolution, supersampling, HUD width, frame-rate limits and stencil shadows. The port selects rendering rules from the loaded level geometry. It reduces distant detail around hangars and through windows, and offers effect controls in club interiors.
+- **Performance.** Recent hardware checks showed about 30 FPS in sampled views in Parking and Orbit. In an earlier club test, reducing stencil-shadow distance raised the average from about 22 to 29 FPS with the CPU at 1020 MHz and memory at 2133 MHz. A steady 30 FPS throughout the game remains unverified.
+- **Open issues.** Some surfaces disappear at certain camera angles. Distant objects can appear abruptly, and HUD elements can shift during cutscenes. A full playthrough has yet to be verified.
 
-- The game runs and is playable on physical Switch hardware using elevated clocks.
-- Some textures do not yet render correctly, and stock-clock performance remains a limitation. Optimization and graphics work are ongoing.
-- A native Windows diagnostic build also reaches the menu and a controllable gameplay scene. See the [host milestone](docs/HOST_MILESTONE.md); it is separate from Switch validation.
-- Full-game completion and smooth performance at stock clocks have not been established.
+The report identifies the build and conditions for each hardware test. Developer documentation and separate Windows test results are also available. [Switch test report](docs/STATUS.md) · [Workspace guide](docs/WORKSPACE.md) · [Windows milestone](docs/HOST_MILESTONE.md)
 
 ### Foundation and acknowledgements
 
@@ -26,7 +24,7 @@ CPU recompilation and the runtime are based on [xboxrecomp](https://github.com/s
 
 The project draws on research into successful original Xbox ports: [NFS Underground](https://github.com/antoxa2584x/nfsu1-sw), [NFS Underground 2](https://github.com/antoxa2584x/nfsu2-sw), [Manhunt](https://github.com/baezahuertaelias/manhunt1_nx), and [BLACK](https://github.com/gerisson1996/BLACK-NX-PORT). Thanks to their authors and contributors for the tools, research, and published solutions. Third-party components retain their respective licences and copyright notices.
 
-The technical approach and next milestones are described in the [project plan](docs/PORTING_ROUTE.md), currently in Russian.
+The [original design study](docs/PORTING_ROUTE.md) documents the choice of tools and reference projects.
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for patch provenance and upstream licence texts.
 
@@ -49,21 +47,19 @@ The project is intended for research and compatibility with your own lawfully ob
 
 ## Русский
 
-Неофициальная статическая рекомпиляция **Scrapland** с **Xbox Original** для **Nintendo Switch**.
+**scrapcomp-nx** — неофициальный порт **Scrapland на Nintendo Switch**. Проект использует статическую рекомпиляцию оригинальной версии для Xbox. Код x86 переводится в C и компилируется для ARM64. За обработку графических команд Xbox NV2A на Switch отвечает рендерер на базе deko3d.
 
-Цель проекта — преобразовать x86-код оригинальной Xbox-версии в C, скомпилировать его для ARM64 и обеспечить работу игры через адаптированный runtime на Nintendo Switch.
+**На реальной Nintendo Switch уже можно играть.** Проверены загрузка сохранения, перемещение пешком, посадка в корабль в Parking и вылет в открытый космос. Тесты также проходили в Orbit и на танцполе клуба GamblinDen.
 
-> [!IMPORTANT]
-> **В игру можно играть на физической Nintendo Switch с повышенными частотами.** На штатных частотах производительности пока недостаточно для плавной игры; некоторые текстуры отображаются неправильно. Эти проблемы остаются в работе; прохождение всей игры не заявляется.
->
-> **Игровые файлы не распространяются.** Для работы с проектом необходима собственная законно полученная копия оригинальной Xbox-версии игры.
+> **Доступность** — В репозитории идёт разработка. Публичного релиза NRO пока нет. Нужна собственная законно полученная копия игры для первой Xbox. Проект рассчитан на [исполняемый файл Xbox](config/scrapland/image.json). Ремастер для ПК не подходит.
 
-### Текущее состояние
+### Что работает и что ещё нужно проверить
 
-- Игра запускается и в неё можно играть на физической Switch с повышенными частотами.
-- Некоторые текстуры пока отображаются неправильно; производительности на штатных частотах недостаточно для плавной игры. Оптимизация и исправление графики продолжаются.
-- Нативная диагностическая Windows-сборка также доходит до меню и управляемой игровой сцены. См. [результаты этапа на ПК](docs/HOST_MILESTONE.md); это отдельная проверка, не подтверждение работы на Switch.
-- Полное прохождение игры и плавная работа на штатных частотах пока не подтверждены.
+- **Графика.** Внутриигровая панель настраивает внутреннее разрешение, сглаживание, ширину HUD, лимит FPS и трафаретные тени. Порт выбирает правила рендера по геометрии уровня. В ангарах и при взгляде через окна он упрощает дальнюю геометрию, а в клубных интерьерах доступны настройки эффектов.
+- **Производительность.** В последних проверках на Switch счётчик показывал около 30 FPS в отдельных ракурсах Parking и Orbit. В более раннем тесте клуба ограничение дальности трафаретных теней повысило среднюю частоту кадров примерно с 22 до 29 FPS при CPU 1020 МГц и памяти 2133 МГц. Стабильные 30 FPS на протяжении всей игры пока не подтверждены.
+- **Известные проблемы.** В отдельных ракурсах пропадают поверхности, вдали резко появляются объекты, в кат-сценах смещаются элементы HUD. Полное прохождение ещё не проверено.
+
+В отчёте указаны сборки и условия каждого замера. Также доступны документация для разработчиков и результаты отдельных проверок на Windows. [Проверки на Switch](docs/STATUS.md) · [Рабочая область](docs/WORKSPACE.md) · [Тесты на Windows](docs/HOST_MILESTONE.md)
 
 ### Основа проекта и благодарности
 
@@ -71,9 +67,9 @@ The project is intended for research and compatibility with your own lawfully ob
 
 При подготовке проекта изучены успешные порты Xbox Original: [NFS Underground](https://github.com/antoxa2584x/nfsu1-sw), [NFS Underground 2](https://github.com/antoxa2584x/nfsu2-sw), [Manhunt](https://github.com/baezahuertaelias/manhunt1_nx) и [BLACK](https://github.com/gerisson1996/BLACK-NX-PORT). Благодарим авторов и участников этих проектов за инструменты, исследования и опубликованные решения. Сторонние компоненты сохраняют собственные лицензии и уведомления об авторских правах.
 
-Технический маршрут и дальнейшие этапы описаны в [плане проекта](docs/PORTING_ROUTE.md).
+В [первоначальном исследовании](docs/PORTING_ROUTE.md) описан выбор инструментов и проектов для сравнения.
 
-Происхождение patches и тексты лицензий upstream указаны в [уведомлениях о сторонних компонентах](THIRD_PARTY_NOTICES.md).
+Происхождение патчей и тексты лицензий указаны в [уведомлениях о сторонних компонентах](THIRD_PARTY_NOTICES.md).
 
 ### Авторские права
 

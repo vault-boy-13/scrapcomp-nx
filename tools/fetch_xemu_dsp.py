@@ -4,9 +4,8 @@ from pathlib import Path
 import hashlib
 import json
 import os
-import subprocess
 import tempfile
-import urllib.request
+from workspace import apply_patches
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / '.deps/xemu-dsp'
@@ -22,15 +21,15 @@ def fetch():
     lock = json.loads((ROOT/'config/xemu-dsp.lock.json').read_text())
     for item in lock['files']:
         path = DEST/item['path']
-        if path.exists():
-            data = path.read_bytes()
-        else:
-            data = urllib.request.urlopen(lock['raw_base']+item['upstream'], timeout=40).read()
+        data = (ROOT / 'third_party/xemu-dsp' / item['path']).read_bytes()
         if hashlib.sha256(data).hexdigest() != item['sha256']:
             raise RuntimeError(f'DSP dependency digest mismatch: {path}')
+        if path.exists() and path.read_bytes() != data:
+            raise RuntimeError(f"Preserving modified DSP source: {path}")
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+            with path.open('xb') as out:
+                out.write(data)
     print(f"Verified {len(lock['files'])} DSP sources/licences at pinned commit {lock['commit']}")
     return DEST
 
@@ -42,10 +41,7 @@ def prepare_switch_interpreter():
             staged = stage / relative
             staged.parent.mkdir(parents=True, exist_ok=True)
             staged.write_bytes((DEST / relative).read_bytes())
-        for patch in switch_patches():
-            subprocess.run(['rtk', 'proxy', 'git', 'apply',
-                            f'--directory={stage.relative_to(ROOT).as_posix()}', str(patch)],
-                           cwd=ROOT, check=True)
+        apply_patches(stage, switch_patches())
         for relative in SWITCH_FILES:
             revised = stage / relative
             target = SWITCH_DEST / relative

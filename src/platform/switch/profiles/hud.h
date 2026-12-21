@@ -33,7 +33,9 @@ static unsigned hud_quad(const Nv2aRawBatch *b){
  if((t>=300&&r<=192)||(h<=156&&r<=200))return 1;
  if((t>=300&&l>=448)||(h<=156&&l>=400))return 2;
  if((l+r)*.5f>=415&&h<=156)return 2;
- return 4;
+ /* Center panels share screen coordinates with text and effects that
+    are not single quads. Scale only the anchored corner widgets. */
+ return 0;
 }
 static unsigned hud_begin(const Nv2aRawBatch *b,const Image *color, const TextureStage *tex,bool depth_only){
  extern unsigned panel_draws;
@@ -76,14 +78,13 @@ static unsigned hud_begin(const Nv2aRawBatch *b,const Image *color, const Textur
   unsigned region=hud_quad(b);
   if(!region||region==5){hud_stats[11]++;return 0;}
   if((previous||corners)&&b->attr_present==537)return region;
-  if(region==4 && b->attr_present==537)return 4;
  }
  return 0;
 }
 static void hud_part(const Image *color,unsigned mode){
  unsigned W=color->width,H=color->height,p=panel_hud();
  unsigned x=hud_prev.x,y=hud_prev.y,end=x+hud_prev.width,bottom=y+hud_prev.height;
- unsigned pivot=mode==1?48:mode==2?592:320;
+ unsigned pivot=mode==1?48:592;
 
  float ratio=p*.01f,off=(float)W*pivot/640.f*(1.f-ratio);
  unsigned l=(unsigned)(off+x*ratio+.5f),right=(unsigned)(off+end*ratio+.5f);

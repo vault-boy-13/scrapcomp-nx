@@ -2,7 +2,7 @@
 # per-mesh bound and original blocking Lock on wrap. Only the append
 # window grows. Optional second XDK resource has its own busy token and Lock.
 file(SHA256 "${skinning_source}" stream_sha)
-if(stream_sha STREQUAL "7a96d108790546b86c5a91ba83cf05e722be93af5dd6bca6125133c677f3db8e")
+if(stream_sha STREQUAL "963068f50aef97ab1b961178048e4e6a7b08ce2fcdcdb336fa594e9cff53d99b")
     string(REPLACE "void sub_00241E80(void)"
         "extern volatile _Bool scrap_vb_trace;
 extern void scrap_vb_begin(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
@@ -79,7 +79,7 @@ fx_retry: ;
     set(paged_src "${SCRAP_SWITCH_C}/recomp_0048.c")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${paged_src}")
     file(SHA256 "${paged_src}" paged_sha)
-    if(paged_sha STREQUAL "40572a7c2aab6f7cb2498407b2b3023ab8ee45bc9e66b63aa056cc35f2001d89")
+    if(paged_sha STREQUAL "aa59e493fabd272a257a934e97f995a7519a1082f3a267bdae69c1670e866d73")
         file(READ "${paged_src}" paged)
         string(REPLACE "void sub_002286D0(void)"
             "extern volatile _Bool scrap_streaming;

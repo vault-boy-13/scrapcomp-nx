@@ -146,7 +146,7 @@ def main():
     pipeline=function(dsp.read_text(encoding='utf-8'),'void mcpx_apu_dsp_frame(')
     for name,source,expected in [
         ('fixed',ROOT/'runtime/xboxrecomp/src/apu/apu_core.c',0),
-        ('baseline',ROOT/'references/nfsu2-sw/xboxrecomp/src/apu/apu_core.c',6)]:
+        ('baseline',ROOT/'third_party/xboxrecomp/src/apu/apu_core.c',6)]:
         text=source.read_text(encoding='utf-8')
         software=(function(text,'static void monitor_software_frame(') if name=='fixed' else '')
         worker=function(text,'static void *mcpx_apu_frame_thread(')

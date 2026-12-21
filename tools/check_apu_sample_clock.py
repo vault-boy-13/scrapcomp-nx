@@ -48,7 +48,7 @@ int main(void) {
 '''
     paths=ws.paths();env=ws.vs_environment(paths)
     report={}
-    for name,source in [('fixed',sdk),('baseline',ROOT/'references/nfsu2-sw/xboxrecomp/src/apu/apu_core.c')]:
+    for name,source in [('fixed',sdk),('baseline',ROOT/'third_party/xboxrecomp/src/apu/apu_core.c')]:
         fixture=out/(name+'.c');fixture.write_text(prelude+extract(source.read_text(encoding='utf-8'))+maincode,encoding='utf-8')
         exe=out/(name+'.exe')
         ws.run([paths['host_compiler'],'/nologo','/O2',fixture,'/Fe'+str(exe),'/Fo'+str(out)+'\\'],name='apu-clock-'+name+'-build',env=env)

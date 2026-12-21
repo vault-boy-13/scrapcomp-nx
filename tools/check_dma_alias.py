@@ -43,7 +43,7 @@ static int surface_hits_image(uint32_t a,uint32_t n){(void)n;return a>=0x10000 &
     routines+=function(sources['src/apu/apu_shim.h'],'static inline uint8_t *apu_phys(')
     routines+=function(sources['src/kernel/nv2a_pb_exec.c'],'static uint32_t dma_resolve(')
     routines+=function(sources['src/usb/ohci.c'],'static uint32_t bus_to_va(')
-    baseline=(ROOT/'references/nfsu2-sw/xboxrecomp/src/apu/apu_shim.h').read_text(encoding='utf-8')
+    baseline=(ROOT/'third_party/xboxrecomp/src/apu/apu_shim.h').read_text(encoding='utf-8')
     routines+=function(baseline,'static inline uint8_t *apu_phys(').replace('apu_phys(','baseline_apu_phys(')
     fixture='''
 static DWORD WINAPI worker(void *unused) {

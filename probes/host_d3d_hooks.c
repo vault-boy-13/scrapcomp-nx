@@ -16,7 +16,9 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; abort(); }
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); ExitProcess(1); } } while (0)
 static unsigned block_calls, vb_calls, trap_calls;
 static uint32_t expected_sem;
-/* XMV observation wrapper is linked here but outside this D3D fixture scope. */
+/* No XMV calls are valid in this isolated D3D fixture. */
+void sub_0030E8B1_gen(void) { abort(); }
+void sub_00311A16_gen(void) { abort(); }
 void sub_0030EDC7_gen(void) { abort(); }
 
 void sub_002AAFA0_gen(void)

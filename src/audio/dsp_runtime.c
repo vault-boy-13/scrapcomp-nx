@@ -1,4 +1,5 @@
 /*
+ * Modified by Scrapcomp NX for standalone DSP integration (2026-12-03).
  * MCPX DSP emulator
  *
  * Copyright (c) 2015 espes

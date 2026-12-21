@@ -11,7 +11,7 @@ def main():
     out = ROOT / 'build/tests/pool-alignment'
     out.mkdir(parents=True, exist_ok=True)
     source = ROOT / 'runtime/xboxrecomp/src/kernel/kernel_bridge.c'
-    baseline = ROOT / 'references/nfsu2-sw/xboxrecomp/src/kernel/kernel_bridge.c'
+    baseline = ROOT / 'third_party/xboxrecomp/src/kernel/kernel_bridge.c'
     prelude = '''#include <stdint.h>
 #include <stdio.h>
 #define KERNEL_LOG_ON() 0

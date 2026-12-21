@@ -6,8 +6,13 @@
         "commit": "d3bbc3094f8e1ad3b34593eabd431f7d251b14cb",
         "prefix": "xboxrecomp"
       },
-      "tree_sha256": "1799b11a508971f97ed83c43503aadf778b389718b37bb3a747b39f5a3e41654",
-      "file_count": 451
+      "output": {
+        "tree_sha256": "f7b7292c16b596eb2322215a4971f329c9629b9722c0f1c1f0de32bd244cf739",
+        "file_count": 292
+      },
+      "legacy_files": {
+        "tools/recomp/non_pointer.py": "82fe2ba848b1ed02e0a8fbdc70756113407413f05965184fa84410cc7f6fdd1e"
+      }
     },
     "XboxXBE-Recomp": {
       "identity": {
@@ -15,17 +20,10 @@
         "commit": "d7611d14f89179cbbf8113edee0f52b2b5f52bf5",
         "prefix": "XboxXBE-Recomp"
       },
-      "tree_sha256": "737627617ca6e2021b28ed1570b4a5b87d7bf63c129dd8df728fb32ea162c185",
-      "file_count": 101
-    },
-    "tomlplusplus": {
-      "identity": {
-        "reference": "BLACK-NX-PORT",
-        "commit": "d7611d14f89179cbbf8113edee0f52b2b5f52bf5",
-        "prefix": "third_party/tomlplusplus"
-      },
-      "tree_sha256": "24d6702a1c91c459d9bc5db744c2709ca4c3318b7360011f8158e36e8dbf8f8c",
-      "file_count": 213
+      "output": {
+        "tree_sha256": "1a568af27719a3051272fb61db7621270c587794024a557e1f89229847cffe58",
+        "file_count": 17
+      }
     }
   },
   "zydis": {
@@ -156,5 +154,32 @@
       ".deps\\RenderDoc_1.47_64\\renderdoccmd.exe",
       ".deps\\RenderDoc_1.47_64\\x86\\renderdoccmd.exe"
     ]
+  },
+  "local_sources": {
+    "tomlplusplus": {
+      "tree_sha256": "45a52cadbc14415cb2721024c1181cce2b85adc95c6bb9e356c4d2592e3a05c7",
+      "file_count": 60
+    },
+    "xboxrecomp": {
+      "tree_sha256": "995e1c645b67d952fa8fb06ae3f8973403faef3bdfe5182153821a00c7646ec5",
+      "file_count": 285
+    },
+    "XboxXBE-Recomp": {
+      "tree_sha256": "5f687ba6100abf68d955287548620cc6fdafa4c83880689d34b3d74bd0cdc957",
+      "file_count": 16
+    },
+    "xemu-dsp": {
+      "tree_sha256": "84e794c78a45f7342d5100e6114789dc79bb5a06cf5563e9ca2353bd24443475",
+      "file_count": 11
+    },
+    "zydis": {
+      "tree_sha256": "3fee618c13dc525a653f8832468542363ba99fc8355cc10f6e1404f2316b1de4",
+      "file_count": 104
+    }
+  },
+  "tomlplusplus": {
+    "reference": "BLACK-NX-PORT",
+    "commit": "d7611d14f89179cbbf8113edee0f52b2b5f52bf5",
+    "prefix": "third_party/tomlplusplus"
   }
 }

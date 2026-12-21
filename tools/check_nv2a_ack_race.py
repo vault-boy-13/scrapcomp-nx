@@ -14,7 +14,7 @@ def main():
     paths=ws.paths();env=ws.vs_environment(paths)
     reports=[]
     for baseline in [True,False]:
-        path=ROOT/('references/nfsu2-sw/xboxrecomp' if baseline else 'runtime/xboxrecomp')/'src/kernel/xbox_memory_layout.c'
+        path=ROOT/('third_party/xboxrecomp' if baseline else 'runtime/xboxrecomp')/'src/kernel/xbox_memory_layout.c'
         src=path.read_text(encoding='utf-8')
         body=''
         for name in ['NV2A_ACK','NV2A_IDLE']:

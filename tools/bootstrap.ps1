@@ -11,16 +11,6 @@ try {
     }
     & rtk proxy $python -m pip install --disable-pip-version-check -r config/python-requirements.lock.txt
     if ($LASTEXITCODE) { throw 'Python dependency installation failed' }
-    if (-not (Test-Path -LiteralPath '.deps/zydis/.git')) {
-        & rtk proxy git clone --depth 1 --branch v4.1.1 --recurse-submodules --shallow-submodules https://github.com/zyantific/zydis.git .deps/zydis
-        if ($LASTEXITCODE) { throw 'Zydis download failed' }
-    }
-    $zydisCommit = & rtk proxy git -C .deps/zydis rev-parse HEAD
-    $zycoreCommit = & rtk proxy git -C .deps/zydis/dependencies/zycore rev-parse HEAD
-    if ($zydisCommit.Trim() -ne 'a2278f1d254e492f6a6b39f6cb5d1f5d515659dc' -or
-        $zycoreCommit.Trim() -ne '0b2432ced0884fd152b471d97ecf0258ff4d859f') {
-        throw 'Zydis/Zycore commit mismatch; existing checkouts preserved'
-    }
     & rtk proxy $python tools/workspace.py prepare
     if ($LASTEXITCODE) { throw 'Source preparation failed' }
     if ($WithRenderDoc) {

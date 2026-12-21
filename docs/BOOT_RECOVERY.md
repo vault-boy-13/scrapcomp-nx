@@ -138,7 +138,7 @@ auto-acknowledgment or forced packet completion is enabled by this project.
 
 The later game-host path replaces the donor's GP/EP effects stub with the
 pinned xemu DSP interpreter and DMA. `config/xemu-dsp.lock.json` records the
-separately obtained sources, hashes and licences; `src/audio/` contains the
+sources in `third_party/xemu-dsp`, hashes and licences. The directory `src/audio/` contains the
 standalone adapters. Patch 0013 adds conditional GP/EP memory windows and
 lifecycle integration. DSP commands complete by executing guest DSP programs.
 The model retains xemu's approximate timing and reports unsupported peripheral

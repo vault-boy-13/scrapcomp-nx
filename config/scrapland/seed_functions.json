@@ -105,5 +105,35 @@
     "observed": true,
     "evidence": "Switch run 20261205-city-exit-followup/level-exit-watch-20261205T055709Z reports unresolved indirect target 0x0007B6A0. Original XBE vtable 0x00347090 slot 13 at 0x003470C4 contains 0x0007B6A0; XBE .text bytes at the target begin 53 56 8B 74 24 0C.",
     "reason": "Independent thiscall method begins exactly after sub_0007B660 ends via tail jump at 0x0007B69B. Bounded XBE disassembly reaches ret 4 at 0x0007B77E and INT3 alignment to the next vtable method at 0x0007B790. Runtime reached the exact vtable target, but codegen had no dispatch entry."
+  },
+  {
+    "start": "0x000B9BF1",
+    "evidence": "JNE 000B92F2 and JL 000B9300 after the 000BA74C tail jump",
+    "reason": "Shared early exit restores EDI, releases the 0x40-byte frame and returns. Preserve the normal path through 000B9BEE."
+  },
+  {
+    "start": "0x0017F8B6",
+    "evidence": "JMP 00181A30 and 00181A66",
+    "reason": "Shared x87 tail pops one value, loads zero and returns. Starting at 0017F8B4 would pop twice."
+  },
+  {
+    "start": "0x0017F970",
+    "evidence": "JG 0017F967",
+    "reason": "The taken branch skips the store at 0017F969 and joins OR CL,CL followed by RET."
+  },
+  {
+    "start": "0x0017F973",
+    "evidence": "JMP 002872FB, 0028737C and 00287390",
+    "reason": "CL controls the x87 sign change before RET at 0017F979."
+  },
+  {
+    "start": "0x00181A30",
+    "evidence": "JNE 00181A7F",
+    "reason": "Tail thunk to 0017F8B6 with no additional return address."
+  },
+  {
+    "start": "0x00184B6C",
+    "evidence": "JMP 00184B60 after saving EBX and ECX",
+    "reason": "Shared register-save tail takes ECX directly, restores ECX and EBX and returns with RET 4."
   }
 ]

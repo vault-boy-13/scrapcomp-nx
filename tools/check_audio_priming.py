@@ -14,7 +14,7 @@ def main():
     inputs = {}
     for name, relative, expected in [
         ('fixed', 'runtime/xboxrecomp/src/apu/apu_xaudio2.c', 0),
-        ('baseline', 'references/nfsu2-sw/xboxrecomp/src/apu/apu_xaudio2.c', 6)]:
+        ('baseline', 'third_party/xboxrecomp/src/apu/apu_xaudio2.c', 6)]:
         backend = ROOT/relative
         cfile = out/(name+'.c')
         cfile.write_text('''#include <stdlib.h>

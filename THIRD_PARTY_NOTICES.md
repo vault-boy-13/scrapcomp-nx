@@ -1,6 +1,6 @@
 # Third-party notices
 
-This repository publishes development tools, standalone probes and portability patches. It does not include Scrapland's executable, assets, original source code or lifted game code. Rights to the game remain with its respective rights holders.
+This repository publishes development tools, licensed source subsets, standalone probes and portability patches. It does not include Scrapland's executable, assets, original source code or lifted game code. Rights to the game remain with its respective rights holders.
 
 ## Patch provenance
 
@@ -47,14 +47,24 @@ This repository publishes development tools, standalone probes and portability p
 
 The corresponding MIT texts are retained for the upstream material in these patches. These notices do not assign a blanket licence to the game's materials or to every dependency.
 
-## Dependencies obtained separately
+## Local source trees
 
-The source dependencies and installed development tools are not vendored in this publication. Exact donor commits and dependency identities are recorded in `config/references.lock.json` and `config/dependencies.lock.json`. Preserve each component's own licence, copyright and attribution when obtaining, modifying or redistributing it.
+The build uses the source subsets below. The links and commits identify the origin of the material. No upstream checkout is needed. The authoritative copies of the notices are in the source directories, including notices within individual files. [Dependency audit](docs/DEPENDENCIES.md) records the selection, verification and distribution limits.
 
-Native Windows SDL2 is fetched separately from the official libsdl-org release pinned in `config/sdl2.lock.json`. Its development archive, DLL and licence remain in the ignored dependency/build folders; no SDL2 binary is included in this source publication.
+| Directory under [third_party](third_party/) | Origin and revision | Scope and terms |
+|---|---|---|
+| [xboxrecomp](third_party/xboxrecomp/) | [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp) as carried by the NFSU2 snapshot named above | Runtime, lifter, analysis, templates and tests. [MIT](third_party/xboxrecomp/LICENSE), © 2026 sp00nz. Retain [contributors](third_party/xboxrecomp/CONTRIBUTORS.md), [NOTICE](third_party/xboxrecomp/NOTICE), [LGPL](third_party/xboxrecomp/LICENSES/LGPL-2.1.txt) and individual notices. |
+| [XboxXBE-Recomp](third_party/XboxXBE-Recomp/) | BLACK snapshot named above, prefix `XboxXBE-Recomp` | Host tools, XBE parser header and 5849 signature/layout metadata. [MIT](third_party/XboxXBE-Recomp/LICENSE), © 2026 TGP482. [Upstream notices](third_party/XboxXBE-Recomp/THIRD_PARTY.txt) also describe components outside this subset. |
+| [tomlplusplus](third_party/tomlplusplus/) | [toml++ 3.4.0](https://github.com/marzer/tomlplusplus), BLACK snapshot, prefix `third_party/tomlplusplus` | Headers and CMake. [MIT](third_party/tomlplusplus/LICENSE), © Mark Gillard. |
+| [zydis](third_party/zydis/) | [Zydis 4.1.1](https://github.com/zyantific/zydis/tree/a2278f1d254e492f6a6b39f6cb5d1f5d515659dc) and [Zycore](https://github.com/zyantific/zycore-c/tree/0b2432ced0884fd152b471d97ecf0258ff4d859f) | Host decoder and support code. MIT, © Florian Bernd and Joel Höner. Preserve [Zydis](third_party/zydis/LICENSE) and [Zycore](third_party/zydis/dependencies/zycore/LICENSE) notices. Scrapcomp NX changed both CMake files to use local inputs and omit upstream dependency downloads. |
+| [xemu-dsp](third_party/xemu-dsp/) | [xemu](https://github.com/xemu-project/xemu/tree/711b416840c2a528cb989621b6456a72bd02d768/hw/xbox/mcpx/apu/dsp), [per-file origins and hashes](config/xemu-dsp.lock.json) | Interpreter and debug header [GPL-2.0-or-later](third_party/xemu-dsp/COPYING), DMA [LGPL-2.0-or-later](third_party/xemu-dsp/COPYING.LIB). Preserve espes, Matt Borgerson, ARAnyM, Hatari and Thomas Huth notices as applicable. |
 
-The real DSP interpreter and DMA sources are obtained separately from xemu at the commit and hashes in `config/xemu-dsp.lock.json`. The interpreter is GPL-2.0-or-later; the DMA implementation is LGPL-2.0-or-later. Full upstream licence texts accompany the ignored source materialization. A binary linking the interpreter requires GPL-compatible distribution of the combined work and corresponding source; the MIT notices for other components do not replace these requirements. No built binary is included here.
+The MIT notices and permission text must accompany copies or substantial portions. The xboxrecomp NOTICE identifies LGPL-2.1-or-later exceptions. Also retain the LGPL v2+ declarations in `src/apu/apu.h`, `src/nv2a/nv2a_core.c` and `src/nv2a/nv2a_state.h`. Where individual headers permit v2 or later, version 2.1 is an available common choice. Preserve the Burnout 3 Static Recompilation Project notice in `apu_shim.h`. The specific xemu revision used by that upstream runtime is not established by the separate DSP pin.
 
-In particular, xboxrecomp contains LGPL-2.1-or-later components derived from xemu in addition to its MIT portions. Consult its pinned `NOTICE` and `LICENSES/` for the file-level scope. A future binary distribution that links those components must be reviewed against their licence requirements; the MIT notices above do not cover those components. This initial source publication includes no built NROs or runtime libraries.
+All runtime patches, including 0041 through 0070 where present, apply to the xboxrecomp snapshot. For the APU core, shim, state and voice processor retain their LGPL notices, including the limiter and queue changes. The six [DSP patches](patches/xemu-dsp/) modify GPL interpreter files. Keep the GPL terms for that material. The [patch inventory](config/dependencies.lock.json) records the exact files. Original copyleft source is stored separately from changes applied in private build directories.
+
+## Separately installed software
+
+Windows SDL2 development files come from the [pinned SDL release](config/sdl2.lock.json). See [SDL licensing](https://www.libsdl.org/license.php). The optional RenderDoc tool and the devkitPro packages are external. No third-party SDK binaries or game binaries are provided here. Linking the GPL interpreter or GPL-enabled FFmpeg has consequences for distribution of the whole linked work. No blanket licence or binary distribution permission is asserted.
 
 The deko3d triangle probe identifies the devkitPro example and Primer in its source header. Its shaders are standalone test inputs. The frame transfer probe follows the [deko3d image transfer API](https://github.com/devkitPro/deko3d/blob/master/source/dk_image.cpp) and reads a local frame capture supplied at run time. The NV2A draw replays use the existing xboxrecomp shader emitters and consume local draw captures and generated shader binaries. The source tree includes no game captures, shader binaries derived from game state, or game resources.

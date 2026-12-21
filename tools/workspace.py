@@ -7,18 +7,17 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'runtime/xboxrecomp'
-LOCK = ROOT / 'config/references.lock.json'
+LOCK = ROOT / 'config/dependencies.lock.json'
 IMAGE = json.loads((ROOT / 'config/scrapland/image.json').read_text(encoding='utf-8'))
 
 
@@ -93,59 +92,67 @@ def vs_environment(p):
     return env
 
 
-def materialize(reference, prefix, target):
-    pins = json.loads(LOCK.read_text(encoding='utf-8'))
-    commit = pins[reference]['commit']
-    marker = target / '.workspace-source.json'
-    identity = {'reference': reference, 'commit': commit, 'prefix': prefix}
-    if marker.exists():
-        if json.loads(marker.read_text()) != identity:
-            raise RuntimeError(f'{target} has another source identity; preserve it before changing the pin')
-        return
-    if target.exists() and any(target.iterdir()):
-        raise RuntimeError(f'Refusing to overwrite nonempty untracked source directory: {target}')
-    archive = subprocess.check_output(['rtk', 'proxy', 'git', '-C', str(ROOT / 'references' / reference),
-                                       'archive', '--format=tar', commit, prefix])
-    target.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
-        for member in bundle:
-            member_path = Path(member.name)
-            if not member_path.is_relative_to(prefix):
-                continue  # git archive also emits ancestor directory records
-            relative = member_path.relative_to(prefix)
-            if not relative.parts:
+def tree_record(directory):
+    files = {f.relative_to(directory).as_posix(): digest(f)
+             for f in directory.rglob('*') if f.is_file() and '__pycache__' not in f.parts}
+    return {'tree_sha256': hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
+            'file_count': len(files)}
+
+
+def verify_sources():
+    lock = json.loads(LOCK.read_text(encoding='utf-8'))
+    for name in ('xboxrecomp', 'XboxXBE-Recomp', 'tomlplusplus', 'zydis', 'xemu-dsp'):
+        if tree_record(ROOT / 'third_party' / name) != lock['local_sources'][name]:
+            raise RuntimeError(f'Local source mismatch: third_party/{name}')
+    patches = {p.relative_to(ROOT).as_posix(): digest(p) for p in (ROOT / 'patches').rglob('*.patch')}
+    if patches != lock['patches']:
+        raise RuntimeError('Patch inventory or digest mismatch')
+    if digest(ROOT / 'config/python-requirements.lock.txt') != lock['python_requirements_sha256']:
+        raise RuntimeError('Python requirements lock mismatch')
+    return lock
+
+
+def apply_patches(directory, patches):
+    # Work in a private tree, even when the source archive has no .git.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(directory.parent))
+    subprocess.run(['rtk', 'proxy', 'git', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'apply', '--no-index', *sorted(patches)],
+                   cwd=directory, env=env, check=True)
+
+
+def materialize(name, category, target, record):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp) / name
+        shutil.copytree(ROOT / 'third_party' / name, stage, ignore=shutil.ignore_patterns('__pycache__'))
+        apply_patches(stage, (ROOT / 'patches' / category).glob('*.patch'))
+        write_json(stage / '.workspace-source.json', record['identity'])
+        if tree_record(stage) != record['output']:
+            raise RuntimeError(f'Patched tree mismatch: {name}')
+        if not target.exists():
+            stage.rename(target)
+            return
+        # Older workspaces may contain extra examples or tests. Never replace local edits.
+        for f in stage.rglob('*'):
+            if not f.is_file():
                 continue
-            if member.issym() or member.islnk() or '..' in relative.parts:
-                raise RuntimeError(f'Unsupported source archive entry: {member.name}')
-            destination = target / relative
-            if member.isdir():
-                destination.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(bundle.extractfile(member).read())
-    write_json(marker, identity)
+            existing = target / f.relative_to(stage)
+            legacy = record.get('legacy_files', {}).get(f.relative_to(stage).as_posix())
+            if not existing.is_file() or digest(existing) not in {digest(f), legacy}:
+                raise RuntimeError(f'Preserving conflicting local tree. Check {existing}')
 
 
 def prepare():
-    materialize('nfsu2-sw', 'xboxrecomp', RUNTIME)
-    materialize('BLACK-NX-PORT', 'XboxXBE-Recomp', ROOT / '.deps/XboxXBE-Recomp')
-    materialize('BLACK-NX-PORT', 'third_party/tomlplusplus', ROOT / '.deps/tomlplusplus')
-    for category, source in [('hle-tools', ROOT / '.deps/XboxXBE-Recomp'), ('runtime', RUNTIME)]:
-        # git apply skips paths outside its working subdirectory, even with
-        # --check. Use the repository root and explicitly prefix patch paths.
-        directory = f'--directory={source.relative_to(ROOT).as_posix()}'
-        for patch in sorted((ROOT / 'patches' / category).glob('*.patch')):
-            already = subprocess.run(
-                ['rtk', 'proxy', 'git', 'apply', directory, '--reverse', '--check', str(patch)],
-                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if already.returncode:
-                run(['git', 'apply', directory, '--check', patch], name=category + '-check-' + patch.stem)
-                run(['git', 'apply', directory, patch], name=category + '-apply-' + patch.stem)
+    lock = verify_sources()
+    for name, category, target in [('xboxrecomp', 'runtime', RUNTIME),
+                                   ('XboxXBE-Recomp', 'hle-tools', ROOT / '.deps/XboxXBE-Recomp')]:
+        materialize(name, category, target, lock['source_trees_after_patches'][name])
+    from fetch_xemu_dsp import fetch
+    fetch()
     for relative in ['src/game', 'src/platform/host', 'src/platform/switch', 'src/gpu/common',
                      'src/gpu/gl', 'src/gpu/deko3d', 'patches/runtime', 'runs', 'artifacts']:
         (ROOT / relative).mkdir(parents=True, exist_ok=True)
     run([sys.executable, '-m', 'pip', 'check'], name='python-dependencies')
-    print('Pinned runtime and HLE tooling sources are materialized; reference trees untouched.')
+    print('Verified local runtime, HLE, decoder and DSP sources.')
 
 
 def checked_image():
@@ -162,6 +169,35 @@ def analysis_directory():
 def analyze():
     checked_image()
     run([sys.executable, ROOT / 'tools/analyze_image.py'], name='analyze-image')
+
+
+def recover_extended_loads(out, image):
+    # The lifter's generic FLD fallback uses MEMF even for DB /5 (m80).
+    # Only fix operands whose absolute references all have that encoding.
+    operands = (0x38F028, 0x38F630)
+    for address in operands:
+        operand = address.to_bytes(4, 'little')
+        count = image.count(operand)
+        if not count or image.count(b'\xdb\x2d' + operand) != count:
+            raise RuntimeError(f'Recheck x87 operand at {address:08X}')
+
+    replaced = set()
+    for path in out.glob('recomp_[0-9]*.c'):
+        original = path.read_bytes()
+        body = original
+        for address in operands:
+            load = f'fp_push(MEMF(0x{address:X})); /* fld */'.encode()
+            if load in body:
+                replaced.add(address)
+                body = body.replace(load, f'fp_push(scrap_load_m80(0x{address:X}));'.encode())
+        if body != original:
+            include = b'#include "recomp_funcs.h"'
+            if body.count(include) != 1:
+                raise RuntimeError(f'Unexpected generated includes in {path.name}')
+            path.write_bytes(body.replace(include, include + b'\n#include "x87_extended.h"'))
+    if replaced != set(operands):
+        raise RuntimeError('Recheck extended FLD translation against the current lifter')
+    shutil.copyfile(ROOT / 'src/runtime/x87_extended.h', out / 'x87_extended.h')
 
 
 def generate():
@@ -192,6 +228,7 @@ def generate():
         raise RuntimeError('Seeds changed during generation; refusing a mismatched manifest')
     if wrappers and digest(wrappers) != wrappers_sha256:
         raise RuntimeError('Manual wrappers changed during generation; refusing a mismatched manifest')
+    recover_extended_loads(out, checked_image().read_bytes())
     files = [p for p in out.iterdir() if p.is_file()]
     write_json(base.parent / 'codegen-manifest.json', {
         'image_sha256': IMAGE['sha256'], 'runtime_source': json.loads((RUNTIME / '.workspace-source.json').read_text()),
@@ -276,10 +313,10 @@ def doctor():
                        'debug': (p['dkp'] / 'libnx/lib/libdeko3dd.a').exists()}
     checks['switch_gl'] = {name: (p['dkp'] / ('portlibs/switch/lib/' + name)).exists()
                            for name in ['libSDL2.a', 'libEGL.a', 'libglapi.a', 'libdrm_nouveau.a']}
-    checks['input_xbe'] = {'sha256_matches': digest(ROOT / IMAGE['path']) == IMAGE['sha256']}
+    image = ROOT / IMAGE['path']
+    checks['input_xbe'] = {'sha256_matches': image.is_file() and digest(image) == IMAGE['sha256']}
     checks['python_packages'] = json.loads(capture([sys.executable, '-m', 'pip', 'list', '--format=json']))
-    checks['zydis_commit'] = capture(['git', '-C', ROOT / '.deps/zydis', 'rev-parse', 'HEAD'])
-    checks['zycore_commit'] = capture(['git', '-C', ROOT / '.deps/zydis/dependencies/zycore', 'rev-parse', 'HEAD'])
+    checks['local_sources'] = verify_sources()['local_sources']
     checks['devkit_packages'] = capture([p['dkp'] / 'msys2/usr/bin/bash.exe', '--noprofile', '--norc', '-c',
         'rtk proxy pacman -Q devkitA64 libnx deko3d uam switch-mesa switch-sdl2 switch-cmake'])
     write_json(ROOT / 'reports/workspace-environment.json', checks)
@@ -334,19 +371,12 @@ def emu_prepare(stage_probes=True):
 
 def lock_dependencies():
     p = paths()
-    trees = {}
-    for name, directory in [('xboxrecomp', RUNTIME), ('XboxXBE-Recomp', ROOT / '.deps/XboxXBE-Recomp'),
-                            ('tomlplusplus', ROOT / '.deps/tomlplusplus')]:
-        content = {f.relative_to(directory).as_posix(): digest(f)
-                   for f in sorted(directory.rglob('*')) if f.is_file() and '__pycache__' not in f.parts}
-        trees[name] = {'identity': json.loads((directory / '.workspace-source.json').read_text()),
-                       'tree_sha256': hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
-                       'file_count': len(content)}
+    verified = verify_sources()
     data = {
-        'source_trees_after_patches': trees,
-        'zydis': {'repository': 'https://github.com/zyantific/zydis.git',
-                  'commit': capture(['git', '-C', ROOT / '.deps/zydis', 'rev-parse', 'HEAD']),
-                  'zycore_commit': capture(['git', '-C', ROOT / '.deps/zydis/dependencies/zycore', 'rev-parse', 'HEAD'])},
+        'source_trees_after_patches': verified['source_trees_after_patches'],
+        'local_sources': verified['local_sources'],
+        'zydis': verified['zydis'],
+        'tomlplusplus': verified['tomlplusplus'],
         'python_requirements_sha256': digest(ROOT / 'config/python-requirements.lock.txt'),
         'patches': {f.relative_to(ROOT).as_posix(): digest(f) for f in sorted((ROOT / 'patches').rglob('*.patch'))},
         'devkit_packages': json.loads((ROOT / 'reports/workspace-environment.json').read_text())['devkit_packages'],
@@ -357,11 +387,14 @@ def lock_dependencies():
             'host_compiler': p['host_compiler'], 'native_cmake': p['cmake'], 'native_ninja': p['ninja'],
             'aarch64_gcc': p['dkp'] / 'devkitA64/bin/aarch64-none-elf-gcc.exe',
             'uam': p['dkp'] / 'tools/bin/uam.exe', 'libnx': p['dkp'] / 'libnx/lib/libnx.a',
-            'deko3d': p['dkp'] / 'libnx/lib/libdeko3d.a', 'ryubing': p['ryubing'],
+            'deko3d': p['dkp'] / 'libnx/lib/libdeko3d.a',
         }.items()},
         'renderdoc': json.loads((ROOT / 'config/renderdoc.lock.json').read_text()),
     }
-    write_json(ROOT / 'config/dependencies.lock.json', data)
+    # Preserve optional diagnostic provenance without requiring an installation.
+    if 'ryubing' in verified['tool_binaries']:
+        data['tool_binaries']['ryubing'] = verified['tool_binaries']['ryubing']
+    write_json(LOCK, data)
     print('config/dependencies.lock.json written')
 
 

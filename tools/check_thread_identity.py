@@ -13,9 +13,14 @@ def main():
     args=parser.parse_args()
     sdk=args.candidate or ROOT/'runtime/xboxrecomp'
     layout=sdk/'src/kernel/xbox_memory_layout.c'
-    baseline=ROOT/'references/nfsu2-sw/xboxrecomp/src/kernel/xbox_memory_layout.c'
+    baseline=ROOT/'third_party/xboxrecomp/src/kernel/xbox_memory_layout.c'
     image=json.loads((ROOT/'config/scrapland/image.json').read_text())
-    generated=ROOT/'generated'/image['sha256'][:16]/'c/recomp_0034.c'
+    source=ROOT/'generated'/image['sha256'][:16]/'c'
+    matches=[p for p in source.glob('recomp_[0-9]*.c')
+             if b'void sub_00186363(void)\n{' in p.read_bytes().replace(b'\r\n', b'\n')]
+    if len(matches)!=1:
+        raise RuntimeError(f'Expected one lifted thread reader, found {len(matches)}')
+    generated=matches[0]
     guest=function(generated.read_text(encoding='utf-8'),'void sub_00186363(void)')
     out=ROOT/'build/tests/thread-identity';out.mkdir(parents=True,exist_ok=True)
     paths=ws.paths();env=ws.vs_environment(paths);reports={}

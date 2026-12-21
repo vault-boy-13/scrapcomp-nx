@@ -138,12 +138,81 @@ def build_blocks(census, interpreter=SWITCH_DSP, output=OUTPUT):
     return sum(row[2] for block in blocks for row in block), total, len(blocks)
 
 
+def profile_replay(fixture):
+    """Instrument the local interpreter and profile a private host capture."""
+    import subprocess
+    import workspace as ws
+
+    fixture = fixture.resolve(strict=True)
+    dsp = ROOT / ".deps/xemu-dsp/dsp"
+    audio = ROOT / "src/audio"
+    out = ROOT / "build/gp-opcodes"
+    out.mkdir(parents=True, exist_ok=True)
+    source = (dsp / "interp/dsp_cpu.c").read_text()
+    anchor = "void dsp56k_execute_instruction(dsp_core_t* dsp)\n{"
+    if source.count(anchor) != 1 or source.count('    dsp->num_inst += dsp->instr_cycle;') != 1:
+        raise RuntimeError('Unexpected DSP interpreter profiling sites')
+    source = source.replace(anchor, r"""
+    static uint64_t counts[4096];
+    static uint32_t words[4096];
+    static uint64_t cycles_by_pc[4096];
+    static uint64_t fallthroughs[4096];
+    static void report_gp(void)
+    {
+        for (unsigned pc = 0; pc < 4096; ++pc)
+            if (counts[pc])
+                fprintf(stderr, "GPPC %04x %06x %llu %llu\n", pc, words[pc],
+                        (unsigned long long)counts[pc], (unsigned long long)cycles_by_pc[pc]);
+        for (unsigned pc = 0; pc < 4096; ++pc)
+            if (counts[pc])
+                fprintf(stderr, "GPNEXT %04x %llu\n", pc, (unsigned long long)fallthroughs[pc]);
+    }
+    """ + anchor + """
+        static bool registered;
+        if (!registered) {
+            atexit(report_gp);
+            registered = true;
+        }
+        unsigned profile_pc = dsp->pc;
+    """)
+    source = source.replace("    dsp->num_inst += dsp->instr_cycle;", """
+        if (profile_pc < 4096) {
+            words[profile_pc] = dsp->cur_inst;
+            ++counts[profile_pc];
+            cycles_by_pc[profile_pc] += dsp->instr_cycle;
+            fallthroughs[profile_pc] += dsp->pc == profile_pc + 1;
+        }
+        dsp->num_inst += dsp->instr_cycle;
+    """)
+    cpu = out / "profile_cpu.c"
+    cpu.write_text(source, encoding="utf-8")
+    tools = ws.paths()
+    env = ws.vs_environment(tools)
+    exe = out / "gp_opcodes.exe"
+    units = [ROOT / "probes/host_dsp.c", audio / "gp_replay.c", audio / "dsp_runtime.c",
+             dsp / "dsp_dma.c", cpu]
+    ws.run([tools["host_compiler"], "/nologo", "/std:c11", "/O2",
+            *(f"/I{p}" for p in (dsp, dsp/"interp", audio, audio/"shim")),
+            *units, f"/Fe:{exe}"], name="gp-opcodes-build", cwd=out, env=env)
+    run = subprocess.run([exe, "--replay", fixture], capture_output=True, text=True, check=True, cwd=out)
+    census = out / "pc-census.txt"
+    census.write_text(run.stderr, encoding="utf-8")
+    return census
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('census', type=Path)
+    parser.add_argument('census', nargs='?', type=Path)
+    parser.add_argument('--replay', type=Path, help='Generate the census from a local gp-replay.bin')
     parser.add_argument('--output', type=Path, default=OUTPUT)
     args = parser.parse_args()
-    covered, total, sites = build_blocks(args.census, output=args.output)
+    if bool(args.census) == bool(args.replay):
+        parser.error('Supply one census file or --replay FILE')
+    from fetch_xemu_dsp import fetch, prepare_switch_interpreter
+    fetch()
+    prepare_switch_interpreter()
+    census = profile_replay(args.replay) if args.replay else args.census
+    covered, total, sites = build_blocks(census, output=args.output)
     print(f'GP AOT: {sites} entry points, {covered}/{total} profiled instructions eligible')
 
 

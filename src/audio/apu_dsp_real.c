@@ -1,4 +1,5 @@
 /*
+ * Modified by Scrapcomp NX for standalone DSP integration (2026-12-03).
  * QEMU MCPX Audio Processing Unit implementation
  *
  * Copyright (c) 2012 espes

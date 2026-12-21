@@ -1,4 +1,4 @@
-# Real GP/EP execution for the game, using separately fetched GPL sources.
+# Real GP/EP execution for the game, using verified local xemu sources.
 set(DSP_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/xemu-dsp/dsp")
 if(NOT EXISTS "${DSP_DEPS}/interp/dsp_cpu.c")
     message(FATAL_ERROR "Run tools/fetch_xemu_dsp.py before configuring the game")

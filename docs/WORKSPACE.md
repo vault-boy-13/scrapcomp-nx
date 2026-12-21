@@ -36,9 +36,9 @@ rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/workspace.ps
 rtk proxy powershell -NoProfile -ExecutionPolicy Bypass -File tools/workspace.ps1 stage
 ```
 
-Bootstrap повторно использует установленный Windows Python, Visual Studio Build Tools и devkitPro. Он создаёт venv, устанавливает точные Python versions, получает закреплённый Zydis и материализует SDK из коммитов локальных референсов. Системные пакеты автоматически не обновляются. Их отсутствие видно через `doctor`.
+Bootstrap использует установленные Windows Python, Visual Studio Build Tools и devkitPro. Он создаёт venv, устанавливает пакеты из Python lock и проверяет локальные исходники в `third_party/`. Понадобится Git для локального применения патчей. Подробности и версии перечислены в [аудите зависимостей](DEPENDENCIES.md).
 
-После клонирования репозитория отдельно восстановить `original/` из своей копии игры и Git-репозитории в `references/<имя>/` по URL и коммитам `config/references.lock.json`. Bootstrap пока не скачивает эти референсы. Для сборки нужны локальные `nfsu2-sw` и `BLACK-NX-PORT`; полный аудит также использует `manhunt1_nx` и `nfsu1-sw`. Для запусков NRO отдельно требуется `emu/Ryubing`. Эти каталоги, зависимости, сборки и захваты исключены из Git; конфигурации, patches, probes, инструменты, документация и компактные отчёты входят в репозиторий. `.gitattributes` сохраняет LF для текстовых файлов, в том числе shell-скриптов и patches.
+Восстановите `original/` из своей копии игры. Для подготовки и сборки не требуются сторонние игровые репозитории. `config/references.lock.json` хранит историю происхождения компонентов. `tools/audit_inputs.py` проверяет игровые данные без обновления этого файла.
 
 Для повторного анализа и генерации:
 
@@ -198,10 +198,10 @@ rtk proxy .venv/Scripts/python.exe -B -u tools/check_switch_perf.py --no-alpha-s
 ### Каталоги
 
 ```text
-runtime/xboxrecomp/                         рабочий SDK из pinned NFSU2, локальные patches
-.deps/XboxXBE-Recomp/                       SDK/host tools из pinned BLACK
-.deps/zydis/                               Zydis + закреплённый Zycore
-.deps/tomlplusplus/                         библиотека из pinned BLACK
+runtime/xboxrecomp/                         подготовленный runtime и инструменты
+.deps/XboxXBE-Recomp/                       подготовленные инструменты HLE
+third_party/                               проверяемые исходники и лицензии
+.deps/xemu-dsp/                             локальные рабочие копии DSP
 .deps/RenderDoc_1.47_64/                    portable RenderDoc
 build/host-workspace/                       Windows tools, probes и runtime .lib
 build/switch-workspace/                     NRO + соответствующие ELF/map, runtime .a
@@ -216,7 +216,7 @@ artifacts/<build-id>/                       архив согласованны�
 runs/ryubing/<run-id>/                      stdout/stderr и manifest запуска
 ```
 
-`config/dependencies.lock.json` фиксирует materialized source trees после patches, коммиты, версии установленных devkit-пакетов и хеши ключевых binaries. `config/renderdoc.lock.json` фиксирует официальный URL и hash архива RenderDoc. Восстановление SDK использует именно коммиты `config/references.lock.json`, даже если checkout референса впоследствии переключён на другую ветку.
+`config/dependencies.lock.json` фиксирует хеши локальных исходников, патчей и подготовленных деревьев, версии пакетов devkitPro и идентификаторы инструментов. `config/xemu-dsp.lock.json` содержит происхождение и хеш каждого файла DSP. Для RenderDoc предусмотрен отдельный `config/renderdoc.lock.json`.
 
 В публичном lock-файле пути к проектным binaries относительные, а внешние инструменты обозначены именами файлов; фактические пути определяются через `paths()` и локальные overrides. Каталог `reports/` содержит локальные отчёты анализа, окружения и запусков и исключён из Git. Выводы по старым сборкам не подтверждают заново собранные артефакты. Лицензии и происхождение контекстных фрагментов в patches перечислены в [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 

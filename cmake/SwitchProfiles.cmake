@@ -5,7 +5,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     config/scrapland/scene_overrides.json original/Default.xbe original/Data.packed
     original/UDATA/454c0001/TitleImage.xbx runtime/xboxrecomp/src/nv2a_gl/gl_vsh.c
     src/platform/switch/nv2a_depth.vert tools/prepare_deko_replay.py)
-foreach(unit 42 43 44 46)
+foreach(unit 42 43 44 45)
     if(unit EQUAL 42)
         set(input "${triangle_copy}")
     else()

@@ -7,7 +7,8 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def main():
     paths=ws.paths();env=ws.vs_environment(paths)
-    env['PATH']=str(ROOT/'build/host-workspace')+os.pathsep+env['PATH']
+    path_key=next(key for key in env if key.upper()=='PATH')
+    env[path_key]=str(ROOT/'.deps/SDL2-2.32.10/lib/x64')+os.pathsep+env[path_key]
     out=ROOT/'build/tests/ffp-lighting';out.mkdir(parents=True,exist_ok=True)
     sdk=ROOT/'runtime/xboxrecomp/src/nv2a_gl';sdl=ROOT/'.deps/SDL2-2.32.10'
     command=[paths['host_compiler'],'/nologo','/O2','/I'+str(sdk),'/I'+str(sdl/'include'),

@@ -48,3 +48,9 @@ Tested a file copy under ignored `build/i2/` without a local Git directory, refe
 | Static checks | No Git links, donor fetch/clone/archive commands or required research paths found in the build entry points or generated Ninja files. The diagnostic screenshots, original disc and installed tooling are separate inputs. |
 
 A complete game executable/NRO relink, physical run, new host capture, bootstrap on an empty machine and fully disconnected package installation were outside these checks. This evidence does not establish a binary release licence or performance change.
+
+## Follow-up validation: full NRO and clean source bootstrap
+
+On 21 December, the isolated copy described above was used to complete the full ARM64 link and NRO packaging, with GP AOT/native XMV ON and XPP trace OFF. SHA-256 for NRO, ELF and map matched the manifest and archive. The NRO (SHA-256 prefix f1b326f1249a) was subsequently installed on Switch Lite with a matching hash and passed a startup/ship-scene/pause check. This reused generated code and private DSP inputs in that copy, and the console already had local game data and shader inputs. It does not certify fresh generation of those inputs, audio, sustained performance, or campaign completion.
+
+In a separate archive made from commit 46e012c, with no prepared runtime, donor checkout, generated source or project cache, a fresh Python virtual environment and the documented bootstrap completed. The Windows SDK and devkitPro were preinstalled; pip reused its machine-level wheel cache. The missing-file and incorrect-XBE checks stopped before analysis. The earlier analysis, generation and link results were reused as evidence, not rerun as an end-to-end clean-room test. The complete fresh-user sequence, including obtaining local shader coverage, remains to be verified.

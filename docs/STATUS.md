@@ -6,7 +6,11 @@
 
 ## English
 
-### Current Switch build tested locally
+### Source-independent build: startup smoke test
+
+**21 December 2026 · NRO SHA-256 prefix f1b326f1249a.** The full game NRO linked in an isolated source copy without donor checkouts (GP AOT and native XMV ON). On Switch Lite the installed hash matched; the intro played, the game loaded into a ship scene, and opening pause worked. The test did not verify audio quality, sustained frame rate or campaign completion.
+
+### Earlier profiles24 measurements
 
 **December 2026 · profiles24.** On the same Parking spawn view, the on-screen counter went from 19.6 to 30.4 FPS and from 750 to 318 draws after restoring hangar visibility rules. The profiles24 snapshot was taken with CPU at 1326 MHz, GPU at 307.2 MHz and memory at 2133 MHz. In Orbit, a view facing a closed door showed 30.4 FPS and 435 total draws. The engine's portal list contained the player's room and one adjacent corridor. Draws are counted for the whole frame. These are snapshots of individual views. Club performance on profiles24 still needs a hardware check.
 
@@ -49,7 +53,11 @@ The shadow option applies wherever the game uses the tested stencil path. Low an
 
 ## Русский
 
-### Последняя сборка, проверенная на Switch
+### Короткая проверка сборки без доноров
+
+**21 декабря 2026 года · префикс SHA-256 NRO f1b326f1249a.** Игровой NRO полностью собран в отдельной копии без донорских репозиториев (GP AOT и нативный XMV включены). Хеш на Switch Lite совпал: прошли вступление, загрузка до сцены в корабле и открытие паузы. Качество звука, стабильность FPS и прохождение этим тестом не проверяли.
+
+### Более ранние замеры profiles24
 
 **Декабрь 2026 года · profiles24.** В стартовом ракурсе Parking после восстановления правил видимости ангара счётчик вырос с 19,6 до 30,4 FPS, а число вызовов отрисовки сократилось с 750 до 318. Кадр profiles24 снят при CPU 1326 МГц, GPU 307,2 МГц и памяти 2133 МГц. В Orbit ракурс на закрытую дверь показал 30,4 FPS и 435 вызовов за весь кадр. В списке порталов были комната игрока и соседний коридор. Это показания в отдельных ракурсах. Клуб на profiles24 ещё предстоит проверить на консоли.
 

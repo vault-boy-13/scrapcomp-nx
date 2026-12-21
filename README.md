@@ -2,21 +2,21 @@
 
 **scrapcomp-nx** is an unofficial Nintendo Switch homebrew port of **Scrapland**. It uses static recompilation to translate the original Xbox game's x86 code into C and compile it for ARM64. The Switch renderer processes Xbox NV2A graphics commands through deko3d.
 
-[English](#english) · [Русский](#русский) · [Hardware tests / Замеры на Switch](docs/STATUS.md) · [Scene profiles / Профили сцен](docs/SCENE_PROFILES.md)
+[English](#english) · [Русский](#русский) · [Build guide / Сборка](docs/BUILDING.md) · [Hardware tests / Замеры на Switch](docs/STATUS.md) · [Scene profiles / Профили сцен](docs/SCENE_PROFILES.md)
 
 ## English
 
-**Playable on a physical Nintendo Switch.** Testers have loaded saves, explored on foot, boarded a ship in Parking and flown into open space. Testing also covers Orbit and the dance floor in GamblinDen.
+**Development build tested on a physical Nintendo Switch Lite.** Earlier runs, some at raised clocks, covered loading a save, walking, boarding a ship in Parking and flying into open space. The build made without donor checkouts passed a short startup test through the intro and into gameplay; the pause menu responded. This was not a full playthrough.
 
-> **Availability** — This is a development repository. There is no public NRO release. You need your own lawfully obtained copy of the original Xbox game. The project targets the [Xbox executable](config/scrapland/image.json), not the PC remaster.
+> **Availability** — This is a development repository. The project does not distribute prebuilt NROs. You need your own lawfully obtained copy of the original Xbox game. The project targets the [Xbox executable](config/scrapland/image.json), not the PC remaster.
 
 ### What works and what still needs testing
 
 - **Rendering.** The in-game panel adjusts internal resolution, supersampling, HUD width, frame-rate limits and stencil shadows. The port selects rendering rules from the loaded level geometry. It reduces distant detail around hangars and through windows, and offers effect controls in club interiors.
-- **Performance.** Recent hardware checks showed about 30 FPS in sampled views in Parking and Orbit. In an earlier club test, reducing stencil-shadow distance raised the average from about 22 to 29 FPS with the CPU at 1020 MHz and memory at 2133 MHz. A steady 30 FPS throughout the game remains unverified.
-- **Open issues.** Some surfaces disappear at certain camera angles. Distant objects can appear abruptly, and HUD elements can shift during cutscenes. A full playthrough has yet to be verified.
+- **Performance.** Recent hardware checks showed about 30 FPS in sampled views in Parking and Orbit. In an earlier club test, reducing stencil-shadow distance raised the average from about 22 to 29 FPS with the CPU at 1020 MHz and memory at 2133 MHz. Heavy views can fall below 30 FPS at stock clocks. Smooth stock-clock play across the game is not verified.
+- **Open issues.** Earlier tests found missing or incorrect surfaces and textures in some views; one later check did not reproduce the earlier texture glitches. Distant objects can appear abruptly, and HUD alignment and cutscene performance still need testing. A full playthrough has not been verified.
 
-The report identifies the build and conditions for each hardware test. Developer documentation and separate Windows test results are also available. [Switch test report](docs/STATUS.md) · [Workspace guide](docs/WORKSPACE.md) · [Windows milestone](docs/HOST_MILESTONE.md)
+The report identifies the build and conditions for each hardware test. Developer documentation and separate Windows test results are also available. [Switch test report](docs/STATUS.md) · [Build from source](docs/BUILDING.md) · [Windows milestone](docs/HOST_MILESTONE.md)
 
 ### Foundation and acknowledgements
 
@@ -26,7 +26,7 @@ The project draws on research into successful original Xbox ports: [NFS Undergro
 
 The [original design study](docs/PORTING_ROUTE.md) documents the choice of tools and reference projects.
 
-See [third-party notices](THIRD_PARTY_NOTICES.md) for patch provenance and upstream licence texts.
+Pinned upstream source subsets are included in `third_party/`; building does not require donor checkouts. See [third-party notices](THIRD_PARTY_NOTICES.md) for provenance and per-component licence terms. There is no blanket licence grant covering all original contributions.
 
 ### Copyright
 
@@ -49,17 +49,17 @@ The project is intended for research and compatibility with your own lawfully ob
 
 **scrapcomp-nx** — неофициальный порт **Scrapland на Nintendo Switch**. Проект использует статическую рекомпиляцию оригинальной версии для Xbox. Код x86 переводится в C и компилируется для ARM64. За обработку графических команд Xbox NV2A на Switch отвечает рендерер на базе deko3d.
 
-**На реальной Nintendo Switch уже можно играть.** Проверены загрузка сохранения, перемещение пешком, посадка в корабль в Parking и вылет в открытый космос. Тесты также проходили в Orbit и на танцполе клуба GamblinDen.
+**Тестовая сборка работает на реальной Nintendo Switch Lite.** В предыдущих прогонах, в том числе на повышенных частотах, проверяли загрузку сохранения, ходьбу, посадку в корабль в Parking и полёт в открытый космос. Сборка без донорских репозиториев прошла короткий тест: вступление, загрузка до игровой сцены и открытие паузы. Это не проверка всей игры.
 
-> **Доступность** — В репозитории идёт разработка. Публичного релиза NRO пока нет. Нужна собственная законно полученная копия игры для первой Xbox. Проект рассчитан на [исполняемый файл Xbox](config/scrapland/image.json). Ремастер для ПК не подходит.
+> **Доступность** — В репозитории идёт разработка. Готовые NRO не распространяются. Нужна собственная законно полученная копия игры для первой Xbox. Проект рассчитан на [исполняемый файл Xbox](config/scrapland/image.json). Ремастер для ПК не подходит.
 
 ### Что работает и что ещё нужно проверить
 
 - **Графика.** Внутриигровая панель настраивает внутреннее разрешение, сглаживание, ширину HUD, лимит FPS и трафаретные тени. Порт выбирает правила рендера по геометрии уровня. В ангарах и при взгляде через окна он упрощает дальнюю геометрию, а в клубных интерьерах доступны настройки эффектов.
-- **Производительность.** В последних проверках на Switch счётчик показывал около 30 FPS в отдельных ракурсах Parking и Orbit. В более раннем тесте клуба ограничение дальности трафаретных теней повысило среднюю частоту кадров примерно с 22 до 29 FPS при CPU 1020 МГц и памяти 2133 МГц. Стабильные 30 FPS на протяжении всей игры пока не подтверждены.
-- **Известные проблемы.** В отдельных ракурсах пропадают поверхности, вдали резко появляются объекты, в кат-сценах смещаются элементы HUD. Полное прохождение ещё не проверено.
+- **Производительность.** В последних проверках на Switch счётчик показывал около 30 FPS в отдельных ракурсах Parking и Orbit. В более раннем тесте клуба ограничение дальности трафаретных теней повысило среднюю частоту кадров примерно с 22 до 29 FPS при CPU 1020 МГц и памяти 2133 МГц. В тяжёлых ракурсах на штатных частотах FPS падает ниже 30. Плавная работа всей игры на штатных частотах не подтверждена.
+- **Известные проблемы.** В ранних тестах в отдельных ракурсах пропадали поверхности или некорректно отображались текстуры; в одной из следующих проверок старые дефекты текстур не повторились. Вдали могут резко появляться объекты; положение HUD и производительность кат-сцен ещё нужно проверить. Полное прохождение не подтверждено.
 
-В отчёте указаны сборки и условия каждого замера. Также доступны документация для разработчиков и результаты отдельных проверок на Windows. [Проверки на Switch](docs/STATUS.md) · [Рабочая область](docs/WORKSPACE.md) · [Тесты на Windows](docs/HOST_MILESTONE.md)
+В отчёте указаны сборки и условия каждого замера. Также доступны документация для разработчиков и результаты отдельных проверок на Windows. [Проверки на Switch](docs/STATUS.md) · [Сборка из исходников](docs/BUILDING.md) · [Тесты на Windows](docs/HOST_MILESTONE.md)
 
 ### Основа проекта и благодарности
 
@@ -69,7 +69,7 @@ The project is intended for research and compatibility with your own lawfully ob
 
 В [первоначальном исследовании](docs/PORTING_ROUTE.md) описан выбор инструментов и проектов для сравнения.
 
-Происхождение патчей и тексты лицензий указаны в [уведомлениях о сторонних компонентах](THIRD_PARTY_NOTICES.md).
+Закреплённые версии сторонних исходников входят в `third_party/`; клоны донорских портов для сборки не нужны. Происхождение и условия лицензий отдельных компонентов указаны в [уведомлениях о сторонних компонентах](THIRD_PARTY_NOTICES.md). Единой лицензии, охватывающей все оригинальные вклады, пока нет.
 
 ### Авторские права
 

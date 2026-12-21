@@ -386,8 +386,7 @@ The Windows host now supports optional process-local RenderDoc capture through
 all 4,096 pixels matched the known 64×64 target. `tools/renderdoc_host_replay.py`
 replays an owned capture, exports color targets, and optionally records pixel
 history, fragment GLSL and uniform values. Saved GL target PNGs are vertically
-inverted relative to the game's BMP dumps. This proves host capture/replay;
-the Ryubing capture path remains a separate unverified milestone.
+inverted relative to the game's BMP dumps. This proves host capture/replay, not capture or runtime correctness on Switch.
 
 The actual first-scene capture isolated a draw that turned the character white.
 Its fixed-function vertex shader passed the generic white diffuse attribute

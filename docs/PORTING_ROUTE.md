@@ -156,7 +156,6 @@ Runtime либо vendored один раз, либо материализуетс
 | M0 — входы | Сверить спорный диапазон BFPK; закрепить рабочую версию XBE/данных; проверить host/devkitA64 и зависимости | Нет необъяснённого изменения входов; проблема архивной записи разрешена или явно локализована для контентных испытаний |
 | M1 — анализ | Discovery/CFG с явными code sections; классификация CRT/XDK/Python; indirect tables, SEH; настоящий XDK signature scan; inventory оставшихся CPU/MMIO/IO gaps | Воспроизводимый analysis DB и список рисков. Нельзя считать данные кодом или подавлять неизвестные инструкции |
 | M2 — host | Один согласованный lifter/types/runtime; boot исходного интерпретатора, загрузка scripts/init, меню, input, первая 3D-сцена; оригинальные чтения BFPK | Меню управляется, сцена меняется, нет достигнутых unresolved ICALL/UNIMPL; GUI и GPU errors наблюдаемы |
-| M2a — NRO в Ryubing | По мере готовности Switch runtime: минимальные memory/file/thread/input/audio probes, затем тот же игровой NRO; локальная SD и RenderDoc capture | NRO исполняется в эмуляторе; boot milestones и GPU/resource errors доступны в логах; захват кадра с данным backend проверен отдельным smoke test |
 | M3 — первый Switch NRO | Сначала memory/thread/file/input/audio/lifecycle probes; затем та же игровая сцена и тот же GL path; title takeover | Реальная консоль: boot, управление, стабильный render и audio; crash/watchdog даёт guest VA и host stack с точным ELF |
 | M4 — корректность игры | Ходьба/NPC/бой, превращения, полёт/корабль, streaming переходов, save/load, FMV, возврат в меню, sleep/resume | Повторяемый набор сцен; 30–60 минут без corruption/leak/hang. Сохранения проверены после перезапуска |
 | M5 — производительность | Профиль guest/Python/kernel/executor/driver/GPU/APU/waits; целевые A/B и выбор GL/VK; hot hooks только по доказательствам | Работа на выбранных номинальных частотах оценена по нескольким сценам; visuals/game time/audio сохраняются |
@@ -166,17 +165,9 @@ Runtime либо vendored один раз, либо материализуетс
 
 Ранняя оценка BLACK HLE может изменить архитектурное решение до больших затрат, если настоящий symbol scan и анализ вызовов покажут хорошее покрытие. Само совпадение 5849 и 38 export IDs такого перехода не оправдывает. Откладывать эту проверку до окончания порта тоже не стоит.
 
-### Первый стенд Switch runtime: Ryubing
+### Текущий маршрут сборки
 
-Для первых NRO-проверок и RenderDoc использовать локальный `emu/Ryubing`. На этапе первичного исследования были подтверждены наличие `Ryujinx.exe` и версия 1.3.3 по логам. Затем в отдельном профиле проверены runtime/GL/deko3d NRO-пробы; результаты и ограничения описаны в [WORKSPACE.md](WORKSPACE.md). Реальный RenderDoc capture/replay с нашим NRO пока не проверен.
-
-Порядок работы: минимальный NRO → локальные runtime probes → clear/triangle/textured target → capture → игровое меню/сцена. Эти проверки начинают по готовности минимального runtime, не ожидая полного PC gameplay. Host-сборка остаётся удобным средством отделить ошибки x86 lifting от ошибок платформы Horizon.
-
-Подготовить отдельную SD-структуру и run-каталоги для эмулятора; его saves/logs/caches не должны перезаписывать консольные результаты. Для каждого запуска хранить NRO/ELF hashes, config, backend, emulator version, host GPU/driver и capture. Привязка runtime draw/frame IDs к GPU-событиям и дампам состояния должна позволять сопоставлять Xbox-команды, наш backend и результат захвата.
-
-При графическом захвате эмулятора анализируется host API после трансляции Switch GPU-команд; это не непосредственная трасса deko3d/NV2A. Поэтому сохранять собственные shader keys, guest surface addresses, draw IDs и resource dumps. Сначала проверить, что конкретный emulator/backend корректно проходит наш простой rendering/capture smoke test. Известные отказы NVK в Eden из референсов не переносить автоматически на Ryubing и не считать доказательством ошибки NRO.
-
-Эмулятор подходит для короткого цикла сборка/запуск, boot, input, файлового пути и поиска графических ошибок. Аппаратная проверка нужна на границах этапов: memory aliases/IPC/unaligned atomics, scheduler/fences, audio, lifecycle и реальные timings могут отличаться. Первая консольная проверка — уже после минимальных runtime probes, а затем после устойчивой игровой сцены и перед приёмкой оптимизаций. FPS эмулятора не определяет нужный разгон Switch.
+Эта страница описывает ранние проектные решения. Для актуальных команд и входов используйте [инструкцию сборки](BUILDING.md), а для проверенных сцен и ограничений на устройстве — [отчёт Switch](STATUS.md).
 
 ## 6. Обязательные технические решения
 

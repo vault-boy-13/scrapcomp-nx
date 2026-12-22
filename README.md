@@ -6,6 +6,9 @@
 
 ## English
 
+> [!WARNING]
+> **Experimental, limited playability — not recommended for a normal playthrough.** The current deko3d renderer cannot compile missing shaders on Switch. The Windows capture builds only the shader variants encountered during its scripted early-game run (23 programs in the 22 December 2026 clean-build test). When an uncached program is encountered, the game stops; the player must transfer the diagnostic shader data to a PC, rebuild the shader library, copy it back to the SD card and restart. This can recur in later scenes. A complete source build and earlier hardware smoke tests do not establish campaign playability. The next release requires a solution for missing shaders without manual PC intervention.
+
 **Development build tested on a physical Nintendo Switch Lite.** Earlier runs, some at raised clocks, covered loading a save, walking, boarding a ship in Parking and flying into open space. The build made without donor checkouts passed a short startup test through the intro and into gameplay; the pause menu responded. This was not a full playthrough.
 
 > **Availability** — This is a development repository. The project does not distribute prebuilt NROs. You need your own lawfully obtained copy of the original Xbox game. The project targets the [Xbox executable](config/scrapland/image.json), not the PC remaster.
@@ -46,6 +49,9 @@ The project is intended for research and compatibility with your own lawfully ob
 ---
 
 ## Русский
+
+> [!WARNING]
+> **Экспериментальный порт с ограниченной играбельностью — для обычного прохождения пока не рекомендуется.** Текущий рендерер deko3d не компилирует недостающие шейдеры на Switch. Захват на Windows собирает только варианты, встреченные в автоматическом сценарии начала игры (23 программы при чистой сборке 22 декабря 2026 года). При встрече с неизвестным шейдером игра останавливается; приходится переносить диагностические данные на ПК, пересобирать библиотеку, копировать её обратно на SD-карту и перезапускать игру. Это может повторяться в последующих сценах. Успешная сборка и ранние проверки на консоли не означают, что кампанию можно пройти. Для следующего релиза необходимо устранить ручное пополнение шейдеров на ПК.
 
 **scrapcomp-nx** — неофициальный порт **Scrapland на Nintendo Switch**. Проект использует статическую рекомпиляцию оригинальной версии для Xbox. Код x86 переводится в C и компилируется для ARM64. За обработку графических команд Xbox NV2A на Switch отвечает рендерер на базе deko3d.
 

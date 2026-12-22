@@ -6,6 +6,12 @@
 
 ## English
 
+### Current playability blocker: incomplete shader coverage
+
+**22 December 2026 · clean public main at ea212b8.** A clean checkout built the NRO and its initial shader library entirely from the owner's original Xbox data and the documented tools. The automated Windows host reached early Orbit, passed the 128-frame DSP replay, and compiled 23 distinct shader programs from scratch. This new build has not yet been run on Switch.
+
+The library does not cover the full campaign. The current Switch renderer stops on a missing shader and requires transferring an NVPC record to Windows, regenerating the library and copying it back to the SD card. This is a release-blocking usability limitation, independent of the frame-rate improvements documented below. The project is experimental and not recommended for a normal playthrough until missing shaders can be handled without manual PC intervention.
+
 ### Source-independent build: startup smoke test
 
 **21 December 2026 · NRO SHA-256 prefix f1b326f1249a.** The full game NRO linked in an isolated source copy without donor checkouts (GP AOT and native XMV ON). On Switch Lite the installed hash matched; the intro played, the game loaded into a ship scene, and opening pause worked. The test did not verify audio quality, sustained frame rate or campaign completion.
@@ -52,6 +58,12 @@ The shadow option applies wherever the game uses the tested stencil path. Low an
 ---
 
 ## Русский
+
+### Текущий блокер играбельности: неполное покрытие шейдеров
+
+**22 декабря 2026 года · чистый публичный main, коммит ea212b8.** Из чистого клона, собственных данных Xbox и документированных инструментов собраны NRO и начальная библиотека шейдеров. Автоматический Windows-хост дошёл до начала Orbit, проверил 128 кадров DSP и с нуля скомпилировал 23 разные шейдерные программы. Эта новая сборка ещё не проверена на Switch.
+
+Библиотека не охватывает всю кампанию. При неизвестном шейдере текущий рендерер на Switch останавливает игру и требует перенести запись NVPC на Windows, пересобрать библиотеку и скопировать её обратно на SD-карту. Это блокирующий релиз недостаток независимо от улучшений FPS ниже. Порт экспериментальный, для обычного прохождения не рекомендуется, пока недостающие шейдеры не будут обрабатываться без ручного вмешательства на ПК.
 
 ### Короткая проверка сборки без доноров
 

@@ -1,5 +1,8 @@
 # Build Scrapcomp NX for Nintendo Switch
 
+> [!WARNING]
+> **Developer/tester workflow only.** The resulting build is not suitable for a normal playthrough yet. The initial capture covers only shader programs encountered during early gameplay; it is not a full-game shader library. Missing programs stop the Switch build and require the manual PC/SD-card update described below. There is no on-device compilation fallback yet. A successful build, including shader capture, is not a gameplay release.
+
 This guide builds the game target from a clean source checkout and your own lawfully obtained **original Xbox** copy of Scrapland. Windows is the build host; the target is **Nintendo Switch (first generation), ARM64**, with deko3d as the default renderer. This is a source build, not a download of the game or a ready-to-play release.
 
 ## 1. Install the external tools

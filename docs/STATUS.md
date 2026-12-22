@@ -6,11 +6,11 @@
 
 ## English
 
-### Current playability blocker: incomplete shader coverage
+### On-device shader compilation
 
-**22 December 2026 · clean public main at ea212b8.** A clean checkout built the NRO and its initial shader library entirely from the owner's original Xbox data and the documented tools. The automated Windows host reached early Orbit, passed the 128-frame DSP replay, and compiled 23 distinct shader programs from scratch. This new build has not yet been run on Switch.
+**23 December 2026 · Nintendo Switch Lite, earlier no-seed test build.** Starting without SDK2, SDU1 or SDO1 reached the menu. A cold run saved 14 shader stages, with a longest first program resolution of 368 ms. On restart the same menu used 14 disk hits and made no compiler calls. A separate earlier seeded test also recovered a deliberately corrupted stage.
 
-The library does not cover the full campaign. The current Switch renderer stops on a missing shader and requires transferring an NVPC record to Windows, regenerating the library and copying it back to the SD card. This is a release-blocking usability limitation, independent of the frame-rate improvements documented below. The project is experimental and not recommended for a normal playthrough until missing shaders can be handled without manual PC intervention.
+Loading early Orbit and testing one teleport reached 25 unique program IDs; all existed in the prior 540-entry test library. One short Orbit sample averaged 28.01 FPS and one short post-teleport sample averaged 29.80 FPS at stock clocks. These are not matched performance comparisons. A visible pause at an entrance had no recorded UAM compile. No full playthrough, naturally observed new variant beyond the prior library, sustained stock FPS or on-screen compile notice has been verified.
 
 ### Source-independent build: startup smoke test
 
@@ -59,11 +59,11 @@ The shadow option applies wherever the game uses the tested stencil path. Low an
 
 ## Русский
 
-### Текущий блокер играбельности: неполное покрытие шейдеров
+### Компиляция шейдеров на консоли
 
-**22 декабря 2026 года · чистый публичный main, коммит ea212b8.** Из чистого клона, собственных данных Xbox и документированных инструментов собраны NRO и начальная библиотека шейдеров. Автоматический Windows-хост дошёл до начала Orbit, проверил 128 кадров DSP и с нуля скомпилировал 23 разные шейдерные программы. Эта новая сборка ещё не проверена на Switch.
+**23 декабря 2026 года · Nintendo Switch Lite, отдельная тестовая сборка без библиотеки.** Без SDK2, SDU1 и SDO1 игра дошла до меню. Холодный запуск сохранил 14 шейдерных стадий, самая долгая подготовка программы заняла 368 мс. После перезапуска меню прочитало те же 14 стадий с SD без вызовов компилятора. В отдельном более раннем тесте с библиотекой игра восстановила специально повреждённый файл кэша.
 
-Библиотека не охватывает всю кампанию. При неизвестном шейдере текущий рендерер на Switch останавливает игру и требует перенести запись NVPC на Windows, пересобрать библиотеку и скопировать её обратно на SD-карту. Это блокирующий релиз недостаток независимо от улучшений FPS ниже. Порт экспериментальный, для обычного прохождения не рекомендуется, пока недостающие шейдеры не будут обрабатываться без ручного вмешательства на ПК.
+В начале Orbit и на одном телепорте встретилось 25 уникальных программ. Все 25 были в прежней тестовой библиотеке на 540 записей. Два коротких замера на штатных частотах дали 28,01 FPS в Orbit и 29,80 FPS после телепорта. Это не сравнение одинаковых маршрутов. На входе была заметная пауза, но компиляций UAM в этот момент в логе нет. Всё прохождение, новые естественные варианты за пределами прежней библиотеки, стабильный FPS и индикатор на экране не проверены.
 
 ### Короткая проверка сборки без доноров
 

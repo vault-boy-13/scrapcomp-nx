@@ -16,6 +16,7 @@
 #include "kernel.h"
 #include "nv2a_gl.h"
 #include "nv2a_deko.h"
+#include "nv2a_backend.h"
 #include "nv2a_overlay.h"
 #include "ohci.h"
 #include "input/xinput_nx.h"
@@ -30,6 +31,11 @@
 #define SAVE_DIR APP_DIR "/saves"
 #define XBE_PATH GAME_DIR "/Default.xbe"
 #define DIAGNOSTICS_FILE APP_DIR "/diagnostics.env"
+#ifdef SCRAP_UAM_ABC
+#define ABC_DIR "sdmc:/switch/scrapcomp-uam-abc"
+char scrap_uam_abc_mode[2];
+static char abc_save_dir[64];
+#endif
 static int use_deko;
 
 extern MCPXAPUState *g_apu_state;
@@ -175,6 +181,8 @@ static int configure_diagnostics(void)
         "RECOMP_GPU_BACKEND", "RECOMP_PROG_CACHE",
         "RECOMP_DEKO_DUMP", "RECOMP_DEKO_TRACE", "RECOMP_DEKO_SYNC_IO",
         "RECOMP_DEKO_DECODE_BC",
+        "RECOMP_DEKO_UAM", "RECOMP_DEKO_UAM_FORCE_MISS", "RECOMP_DEKO_UAM_DUMP",
+        "RECOMP_DEKO_UAM_NOTICE",
         "RECOMP_DEKO_PROFILE", "RECOMP_DEKO_REUSE_STATE", "RECOMP_DEKO_COMPACT_VERTICES",
         "RECOMP_DEKO_NATIVE_VERTICES", "RECOMP_DEKO_VERTEX_SIMD",
         "RECOMP_DEKO_PACKED_CMP", "RECOMP_DEKO_DIRECT_INDICES",
@@ -258,7 +266,12 @@ static bool configure_guest_optimizations(void)
 static int game_main(void)
 {
     fprintf(stderr, "[BOOT] scrapcomp-nx Switch; expected XBE %s\n", SCRAP_IMAGE_SHA256);
+#ifdef SCRAP_UAM_ABC
+    if (setenv("RECOMP_DEKO_UAM", scrap_uam_abc_mode[0] == 'A' ? "0" : "1", 1)) return 3;
+    fprintf(stderr, "[UAM-ABC] mode=%s auto_clock=off saves=isolated\n", scrap_uam_abc_mode);
+#else
     if (!configure_diagnostics()) return 3;
+#endif
     const char *backend = getenv("RECOMP_GPU_BACKEND");
     if (!backend) backend = "deko3d";
     use_deko = strcmp(backend, "deko3d") == 0;
@@ -267,8 +280,13 @@ static int game_main(void)
         return 3;
     }
     fprintf(stderr, "[BOOT] GPU backend: %s\n", backend);
+    const char *uam = getenv("RECOMP_DEKO_UAM");
+    if (!use_deko && ((uam && strcmp(uam, "0")) || getenv("RECOMP_DEKO_UAM_FORCE_MISS") ||
+                      getenv("RECOMP_DEKO_UAM_DUMP") || getenv("RECOMP_DEKO_UAM_NOTICE"))) {
+        fprintf(stderr, "[BOOT] runtime UAM requires deko3d\n");
+        return 3;
+    }
     if (use_deko && !configure_guest_optimizations()) return 3;
-    if (use_deko) scrap_deko_check_library();
     /* Periodic runtime summaries do synchronous SD writes on guest threads. */
     if (setenv("RECOMP_USB", "1", 1) || setenv("RECOMP_PB_EXEC", "1", 1) ||
         setenv("RECOMP_VBLANK", "1", 1) || setenv("RECOMP_AC97_READY", "plain", 1) ||
@@ -279,6 +297,7 @@ static int game_main(void)
     }
     void *image = load_xbe();
     if (!image) return 2;
+    if (use_deko) scrap_deko_check_library();
     if (!xbox_MemoryLayoutInit(image, SCRAP_IMAGE_SIZE)) {
         fprintf(stderr, "[BOOT] guest memory mapping failed\n");
         free(image);
@@ -316,7 +335,11 @@ static int game_main(void)
         exit(84);
     }
     xbox_kernel_init();
+#ifdef SCRAP_UAM_ABC
+    xbox_path_init(GAME_DIR, abc_save_dir);
+#else
     xbox_path_init(GAME_DIR, SAVE_DIR);
+#endif
     xbox_kernel_bridge_init();
     g_esp = XBOX_STACK_TOP - 4;
     *(uint32_t *)((uintptr_t)g_xbox_mem_offset + g_esp) = 0;
@@ -329,8 +352,13 @@ static int game_main(void)
     xbe_entry_point();
     xbox_gil_leave();
     fprintf(stderr, "[BOOT] XBE entry returned\n");
-    xbox_kernel_shutdown();
+    if (!xbox_Nv2aStopProducers()) {
+        fprintf(stderr, "[EXIT] NV2A producers did not stop; leaving resources intact\n");
+        exit(83);
+    }
+    nv2a_backend_register(NULL);
     if (use_deko) scrap_deko_finish();
+    xbox_kernel_shutdown();
     mcpx_apu_shutdown(g_apu_state);
     g_apu_state = NULL;
     xbox_MemoryLayoutShutdown();
@@ -351,12 +379,27 @@ void scrap_pace_stop(void);
 
 int main(void)
 {
+#ifdef SCRAP_UAM_ABC
+    FILE *mode = fopen(ABC_DIR "/mode.txt", "rb");
+    if (!mode) return 2;
+    int value = fgetc(mode), line = fgetc(mode), eof = fgetc(mode);
+    if (ferror(mode) || fclose(mode) || value < 'A' || value > 'C' || line != '\n' || eof != EOF)
+        return 2;
+    scrap_uam_abc_mode[0] = (char)value;
+    char err_path[64], out_path[64];
+    snprintf(abc_save_dir, sizeof abc_save_dir, ABC_DIR "/saves-%c", value);
+    snprintf(err_path, sizeof err_path, ABC_DIR "/stderr-%c.log", value);
+    snprintf(out_path, sizeof out_path, ABC_DIR "/stdout-%c.log", value);
+    if ((mkdir(abc_save_dir, 0777) && errno != EEXIST) ||
+        !freopen(err_path, "w", stderr) || !freopen(out_path, "w", stdout)) return 2;
+#else
     if ((mkdir(APP_DIR, 0777) && errno != EEXIST) ||
         (mkdir(SAVE_DIR, 0777) && errno != EEXIST))
         return 2;
     if (!freopen(APP_DIR "/stderr.log", "w", stderr) ||
         !freopen(APP_DIR "/stdout.log", "w", stdout))
         return 2;
+#endif
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -366,7 +409,9 @@ int main(void)
         fprintf(stderr, "[INPUT] Switch HID shared memory unavailable; XInput reads will fail closed\n");
 
     scrap_fps_overlay_init();
+#ifndef SCRAP_UAM_ABC
     scrap_pace_start();
+#endif
     /* The original entry runs inline and needs more native stack than the
      * libnx main thread. Runtime-created guest threads retain their own ABI. */
     pthread_attr_t attr;

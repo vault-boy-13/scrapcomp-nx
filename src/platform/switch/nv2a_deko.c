@@ -1,6 +1,12 @@
 /* Live NV2A renderer. Shader binaries are compiled locally from NVPC records. */
 #include "nv2a_deko.h"
 #include "nv2a_deko_cache.h"
+#include "nv2a_deko_program.h"
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+#include "nv2a_deko_uam.h"
+#include "uam_compile_notice.h"
+#include <sys/stat.h>
+#endif
 #include "hitch_trace.h"
 #include "skinning_gpu.h"
 #include "../../runtime/nv2a_deko_shader.h"
@@ -10,6 +16,7 @@
 #include "xbox_memory_layout.h"
 #include <arm_neon.h>
 #include <deko3d.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -22,6 +29,15 @@
 #define USAGE_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders-usage.bin"
 #define NO_ALPHA_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-fragments-no-alpha.bin"
 #define MISSED_FILE "sdmc:/switch/scrapcomp-nx/diag/deko-missing.nvpc"
+#ifdef SCRAP_UAM_ABC
+#define ABC_DIR "sdmc:/switch/scrapcomp-uam-abc"
+#define UAM_DIAG ABC_DIR
+#define UAM_DISK ABC_DIR "/cache"
+extern char scrap_uam_abc_mode[2];
+#else
+#define UAM_DIAG "sdmc:/switch/scrapcomp-nx/diag/deko-uam"
+#define UAM_DISK "sdmc:/switch/scrapcomp-nx/cache"
+#endif
 enum {
     SCREEN_W = 1280, SCREEN_H = 720, ARENA_BYTES = 32 * 1024 * 1024,
     COMMAND_BYTES = 512 * 1024, CODE_BYTES = 8 * 1024 * 1024, IN_FLIGHT = 3,
@@ -52,11 +68,9 @@ typedef struct {
     unsigned count;
 } TargetList;
 typedef struct {
-    uint64_t id;
+    Program program;
     DkShader vertex, fragment;
-    const DkShader *fragment_no_alpha;
-    uint16_t inputs, const_rows;
-} Program;
+} SeedProgram;
 typedef struct {
     float surf[4], matrix[16], offset[4], aa[2];
     int32_t transform;
@@ -86,7 +100,7 @@ static DkDevice device;
 static DkQueue queue;
 static DkCmdBuf commands;
 static DkSwapchain swapchain;
-static DkMemBlock arena, command_memory, code;
+static DkMemBlock arena, command_memory, code, readback;
 static uint8_t *arena_cpu;
 static DkGpuAddr arena_gpu;
 static DkVtxAttribState vertex_attributes[NV2A_RAW_ATTRS];
@@ -165,8 +179,17 @@ static uint32_t last_aa_x = 1, last_aa_y = 1;
 static struct {
     uint32_t format, horizontal, vertical;
 } last_clear;
-static Program programs[MAX_PROGRAMS];
-static unsigned program_count, drawn, flips, seen_video;
+static SeedProgram programs[MAX_PROGRAMS];
+static DkShader *no_alpha_shaders;
+static unsigned primary_program_count, program_count, drawn, flips, seen_video;
+static bool programs_ready;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+static DekoUamCache *runtime_cache;
+static bool runtime_uam, force_ram_miss, dump_uam_sources, code_upload_pending, logged_seed_hit;
+static uint64_t forced_uam_id;
+static uint32_t shader_code_at;
+static bool uam_compile_notice;
+#endif
 static unsigned submissions, texture_uploads, no_alpha_draws, depth_only_draws;
 static unsigned shadow_pairs, shadow_queued;
 static bool shadow_pairing, fixed_depth_only;
@@ -188,6 +211,57 @@ static volatile struct {
     uint32_t shadow_pairs, shadow_queued;
     FrameTiming records[FRAME_TIMING_CAPACITY];
 } deko_frame_timings;
+#ifdef SCRAP_UAM_ABC
+enum { ABC_ID_CAP = 8192 };
+static uint64_t abc_ids[ABC_ID_CAP];
+static unsigned char abc_occupied[ABC_ID_CAP];
+static unsigned abc_unique, abc_overflow, abc_seed_hits;
+static struct {
+    uint64_t sampled_memory, peak_sampled_memory;
+    uint32_t sequence, unique, lost, seed_hits, code, seed_loaded;
+    uint32_t pair_ram, pair_disk, pair_compile, stage_ram, stage_disk, stage_reads;
+    uint32_t stage_invalid, stage_io, stage_writes, stage_write_errors, stage_compiles;
+} volatile scrap_uam_abc_stats;
+_Static_assert(sizeof(scrap_uam_abc_stats) == 88, "ABC snapshot layout");
+
+static void abc_observe(uint64_t id)
+{
+    size_t i = (id ^ (id >> 32)) & (ABC_ID_CAP - 1);
+    for (size_t n = 0; n < ABC_ID_CAP; ++n, i = (i + 1) & (ABC_ID_CAP - 1)) {
+        if (!abc_occupied[i]) {
+            abc_occupied[i] = 1;
+            abc_ids[i] = id;
+            ++abc_unique;
+            return;
+        }
+        if (abc_ids[i] == id) return;
+    }
+    ++abc_overflow;
+}
+
+static void abc_snapshot(unsigned sequence)
+{
+    uint64_t bytes;
+    if (R_SUCCEEDED(svcGetInfo(&bytes, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) {
+        scrap_uam_abc_stats.sampled_memory = bytes;
+        if (bytes > scrap_uam_abc_stats.peak_sampled_memory)
+            scrap_uam_abc_stats.peak_sampled_memory = bytes;
+    }
+    DekoUamStats s = deko_uam_stats(runtime_cache);
+    scrap_uam_abc_stats.unique = abc_unique;
+    scrap_uam_abc_stats.lost = abc_overflow;
+    scrap_uam_abc_stats.seed_hits = abc_seed_hits;
+    scrap_uam_abc_stats.code = shader_code_at;
+    scrap_uam_abc_stats.seed_loaded = program_count;
+#define ABC_FIELD(f) scrap_uam_abc_stats.f = s.f
+    ABC_FIELD(pair_ram); ABC_FIELD(pair_disk); ABC_FIELD(pair_compile);
+    ABC_FIELD(stage_ram); ABC_FIELD(stage_disk); ABC_FIELD(stage_reads);
+    ABC_FIELD(stage_invalid); ABC_FIELD(stage_io); ABC_FIELD(stage_writes);
+    ABC_FIELD(stage_write_errors); ABC_FIELD(stage_compiles);
+#undef ABC_FIELD
+    scrap_uam_abc_stats.sequence = sequence;
+}
+#endif
 static unsigned dump_interval;
 static bool trace_transfers;
 static unsigned sync_io_after;
@@ -677,13 +751,19 @@ static void load_shader(FILE *file, DkShader *shader, uint32_t size, uint32_t *a
     free(data);
 }
 
-static FILE *open_library(uint32_t *count)
+static FILE *open_library(bool usage, bool optional, uint32_t *count)
 {
-    const char *path = usage_shader_library ? USAGE_SHADER_FILE : SHADER_FILE;
+    const char *path = usage ? USAGE_SHADER_FILE : SHADER_FILE;
     FILE *file = fopen(path, "rb");
-    if (!file) fail("cannot open deko3d shader library", 0);
+    if (!file) {
+        if (optional && errno == ENOENT) {
+            *count = 0;
+            return NULL;
+        }
+        fail("cannot open deko3d shader library", 0);
+    }
     uint32_t header[2];
-    const uint32_t magic = usage_shader_library ? 0x31554453 : 0x324b4453;
+    const uint32_t magic = usage ? 0x31554453 : 0x324b4453;
     if (fread(header, sizeof header, 1, file) != 1 || header[0] != magic ||
         !header[1] || header[1] > MAX_PROGRAMS) fail("invalid deko3d shader library", 0);
     *count = header[1];
@@ -692,6 +772,51 @@ static FILE *open_library(uint32_t *count)
 
 void scrap_deko_check_library(void)
 {
+    bool optional = false;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    const char *enabled = getenv("RECOMP_DEKO_UAM");
+    runtime_uam = !enabled || !strcmp(enabled, "1");
+    const char *force = getenv("RECOMP_DEKO_UAM_FORCE_MISS");
+    const char *dump = getenv("RECOMP_DEKO_UAM_DUMP");
+    const char *notice = getenv("RECOMP_DEKO_UAM_NOTICE");
+    if ((enabled && strcmp(enabled, "0") && !runtime_uam) ||
+        ((force || dump || notice) && !runtime_uam) || (dump && strcmp(dump, "1")) ||
+        (notice && strcmp(notice, "0") && strcmp(notice, "1")))
+        fail("invalid runtime UAM diagnostics configuration", 0);
+    if (force) {
+        if (strlen(force) != 16 || strspn(force, "0123456789abcdefABCDEF") != 16)
+            fail("UAM forced-miss key must be 16 hex digits", 0);
+        forced_uam_id = strtoull(force, NULL, 16);
+        force_ram_miss = true;
+    }
+    dump_uam_sources = dump != NULL;
+    uam_compile_notice = notice && !strcmp(notice, "1");
+    optional = runtime_uam;
+    if (runtime_uam) {
+#ifndef SCRAP_UAM_ABC
+        if ((mkdir("sdmc:/switch/scrapcomp-nx/diag", 0777) && errno != EEXIST) ||
+            (mkdir(UAM_DIAG, 0777) && errno != EEXIST)) perror("[DEKO-UAM] diagnostics directory");
+#endif
+        fprintf(stderr, "[DEKO-UAM] enabled sync optLevel=3, RAM+SD build=%s forced=%s\n",
+                deko_uam_cache_build(), force ? force : "none");
+    }
+#else
+    const char *enabled = getenv("RECOMP_DEKO_UAM");
+    if ((enabled && strcmp(enabled, "0")) || getenv("RECOMP_DEKO_UAM_FORCE_MISS") ||
+        getenv("RECOMP_DEKO_UAM_DUMP") || getenv("RECOMP_DEKO_UAM_NOTICE"))
+        fail("this game build has no runtime UAM", 0);
+#endif
+#ifdef SCRAP_UAM_ABC
+    if (runtime_uam) {
+        fprintf(stderr, "[UAM-ABC] legacy SDK2/SDU1/SDO1 deliberately not opened\n");
+        return;
+    }
+    uint32_t abc_count;
+    FILE *abc_seed = open_library(false, false, &abc_count);
+    fclose(abc_seed);
+    fprintf(stderr, "[UAM-ABC] SDK2 control: %u entries; SDU1/SDO1 not opened\n", abc_count);
+    return;
+#endif
     FILE *usage = fopen(USAGE_SHADER_FILE, "rb");
     if (usage) {
         uint32_t header[2];
@@ -700,18 +825,29 @@ void scrap_deko_check_library(void)
         fclose(usage);
     }
     uint32_t count;
-    fclose(open_library(&count));
+    FILE *file = open_library(usage_shader_library, optional, &count);
+    if (file) fclose(file);
+}
+
+static Program *find_seed_range(uint64_t id, unsigned lo, unsigned hi)
+{
+    unsigned end = hi;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (programs[mid].program.id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < end && programs[lo].program.id == id ? &programs[lo].program : NULL;
 }
 
 static Program *find_program(uint64_t id)
 {
-    unsigned lo = 0, hi = program_count;
-    while (lo < hi) {
-        unsigned mid = lo + (hi - lo) / 2;
-        if (programs[mid].id < id) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < program_count && programs[lo].id == id ? &programs[lo] : NULL;
+    Program *p = find_seed_range(id, 0, primary_program_count);
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (!p && program_count > primary_program_count)
+        p = find_seed_range(id, primary_program_count, program_count);
+#endif
+    return p;
 }
 
 static void load_no_alpha_fragments(uint32_t *at)
@@ -722,8 +858,8 @@ static void load_no_alpha_fragments(uint32_t *at)
     if (fread(header, sizeof header, 1, file) != 1 || header[0] != 0x314f4453 ||
         !header[1] || header[1] > MAX_PROGRAMS)
         fail("invalid no-alpha shader directory", 0);
-    DkShader *shaders = calloc(header[1], sizeof *shaders);
-    if (!shaders) fail("no-alpha shader allocation failed", header[1]);
+    no_alpha_shaders = calloc(header[1], sizeof *no_alpha_shaders);
+    if (!no_alpha_shaders) fail("no-alpha shader allocation failed", header[1]);
     unsigned remaining = MAX_PROGRAMS, matched = 0;
     for (unsigned i = 0; i < header[1]; ++i) {
         uint32_t group[2];
@@ -736,42 +872,88 @@ static void load_no_alpha_fragments(uint32_t *at)
             Program *program = find_program(id);
             if (program) {
                 if (program->fragment_no_alpha) fail("duplicate no-alpha shader", i);
-                program->fragment_no_alpha = &shaders[i];
+                program->fragment_no_alpha = &no_alpha_shaders[i];
                 ++matched;
             }
         }
-        load_shader(file, &shaders[i], group[1], at);
+        load_shader(file, &no_alpha_shaders[i], group[1], at);
     }
     if (fgetc(file) != EOF || ferror(file) || fclose(file)) fail("invalid no-alpha shader tail", 0);
     fprintf(stderr, "[DEKO3D] no-alpha fragments for %u/%u programs\n", matched, program_count);
 }
 
-static void load_programs(void)
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+static void skip_seed_stage(FILE *file, uint32_t size)
 {
-    uint32_t count;
-    FILE *file = open_library(&count);
-    uint32_t at = 0;
-    program_count = count;
-    for (unsigned i = 0; i < program_count; ++i) {
-        Program *p = &programs[i];
+    uint8_t scratch[1024];
+    if (size < 32 || size > CODE_BYTES) fail("invalid duplicate SDK2 stage size", size);
+    for (uint32_t remaining = size; remaining;) {
+        unsigned bytes = remaining < sizeof scratch ? remaining : sizeof scratch;
+        if (fread(scratch, 1, bytes, file) != bytes) fail("truncated duplicate SDK2 stage", size);
+        remaining -= bytes;
+    }
+}
+#endif
+
+static void load_seed(bool usage, bool optional, uint32_t *at)
+{
+    unsigned count;
+    FILE *file = open_library(usage, optional, &count);
+    if (!file) return;
+    uint64_t previous = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t id;
         uint32_t sizes[2];
-        if (fread(&p->id, sizeof p->id, 1, file) != 1 ||
+        if (fread(&id, sizeof id, 1, file) != 1 ||
             fread(sizes, sizeof sizes, 1, file) != 1 ||
-            (i && p->id <= programs[i - 1].id)) fail("invalid shader directory", i);
-        p->inputs = UINT16_MAX;
-        p->const_rows = VP_CONSTANTS;
-        if (usage_shader_library) {
-            uint16_t usage[2];
-            if (fread(usage, sizeof usage, 1, file) != 1 || !usage[1] || usage[1] > VP_CONSTANTS)
-                fail("invalid vertex shader usage", i);
-            p->inputs = usage[0];
-            p->const_rows = usage[1];
+            (i && id <= previous)) fail("invalid shader directory", i);
+        previous = id;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+        /* SDU1 wins for overlapping legacy IDs. SDK2 still covers all other IDs. */
+        if (!usage && primary_program_count && find_seed_range(id, 0, primary_program_count)) {
+            skip_seed_stage(file, sizes[0]);
+            skip_seed_stage(file, sizes[1]);
+            continue;
         }
-        load_shader(file, &p->vertex, sizes[0], &at);
-        load_shader(file, &p->fragment, sizes[1], &at);
+#endif
+        if (program_count == MAX_PROGRAMS) fail("legacy shader table exhausted", i);
+        SeedProgram *entry = &programs[program_count++];
+        Program *p = &entry->program;
+        *p = (Program){.id = id, .vertex = &entry->vertex, .fragment = &entry->fragment,
+                       .inputs = UINT16_MAX, .const_rows = VP_CONSTANTS};
+        if (usage) {
+            uint16_t layout[2];
+            if (fread(layout, sizeof layout, 1, file) != 1 || !layout[1] || layout[1] > VP_CONSTANTS)
+                fail("invalid vertex shader usage", i);
+            p->inputs = layout[0];
+            p->const_rows = layout[1];
+        }
+        load_shader(file, &entry->vertex, sizes[0], at);
+        load_shader(file, &entry->fragment, sizes[1], at);
     }
     if (fgetc(file) != EOF || ferror(file) || fclose(file)) fail("invalid shader library tail", 0);
-    load_no_alpha_fragments(&at);
+}
+
+static void load_programs(void)
+{
+    uint32_t at = 0;
+    bool optional = false;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    optional = runtime_uam;
+#endif
+#ifdef SCRAP_UAM_ABC
+    if (!runtime_uam)
+#endif
+    load_seed(usage_shader_library, optional, &at);
+    primary_program_count = program_count;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (runtime_uam && usage_shader_library) load_seed(false, true, &at);
+    if (force_ram_miss && !find_program(forced_uam_id))
+        fail("UAM forced-miss key is not in the legacy library", 0);
+#endif
+#ifndef SCRAP_UAM_ABC
+    if (program_count) load_no_alpha_fragments(&at);
+#endif
     extern const uint8_t _binary_nv2a_depth_vert_dksh_start[], _binary_nv2a_depth_vert_dksh_end[];
     place_shader(world_bin,&world_vertex,sizeof world_bin,&at);
     place_shader(zonly_bin,&zonly_vertex,sizeof zonly_bin,&at);
@@ -782,6 +964,12 @@ static void load_programs(void)
         place_shader(_binary_skinning_comp_dksh_start, &skinning_compute,
                      _binary_skinning_comp_dksh_end - _binary_skinning_comp_dksh_start, &at);
     }
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    shader_code_at = at;
+    if (runtime_uam && CODE_BYTES - DK_SHADER_CODE_UNUSABLE_SIZE - at < 512 * 1024)
+        fail("legacy library leaves less than 512 KiB for runtime UAM", at);
+#endif
+    programs_ready = true;
     fprintf(stderr, "[DEKO3D] %u programs, %u bytes of code\n", program_count, at);
 }
 
@@ -836,21 +1024,70 @@ static void ready(void)
     fprintf(stderr, "[DEKO3D] device and swapchain ready\n");
 }
 
-static Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
+static const Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
 {
-    if (!program_count) load_programs();
+    if (!programs_ready) load_programs();
     if (b->xform == 2 && (!b->vp_program || b->vp_slots > SCRAP_VP_MAX || b->vp_start >= b->vp_slots))
         fail("invalid vertex program", b->vp_start);
     uint64_t id = scrap_nv2a_shader_id(key, b->xform, b->vp_program, b->vp_start, b->vp_slots);
-    Program *program = find_program(id);
+    const Program *program;
+#ifdef SCRAP_UAM_ABC
+    abc_observe(id);
+#endif
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (runtime_uam) {
+        program = deko_uam_find(runtime_cache, id, key, b->xform, b->vp_program, b->vp_start, b->vp_slots);
+        if (program) return program;
+    }
+#endif
+    program = find_program(id);
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    const bool forced = runtime_uam && force_ram_miss && id == forced_uam_id;
+    if (program && !forced) {
+#ifdef SCRAP_UAM_ABC
+        ++abc_seed_hits;
+#endif
+        if (runtime_uam && !logged_seed_hit) {
+            fprintf(stderr, "[DEKO-UAM] seed-hit id=%016" PRIx64 "\n", id);
+            logged_seed_hit = true;
+        }
+        return program;
+    }
+#else
     if (program) return program;
+#endif
     ScrapNvpc missing = {.magic = SCRAP_NVPC_MAGIC, .xform = b->xform == 2 ? 2 : 1, .pixel = *key};
     if (b->xform == 2) {
         missing.start = b->vp_start;
         missing.slots = b->vp_slots;
         memcpy(missing.vertex, b->vp_program, (size_t)b->vp_slots * sizeof missing.vertex[0]);
     }
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (runtime_uam) {
+        uint32_t old_at = shader_code_at;
+        const DekoUamMiss details = {
+            .color_va = b->surface.color_va, .draws = drawn, .flips = flips,
+            .forced = forced, .dump_sources = dump_uam_sources,
+            .capture_misses =
+#ifdef SCRAP_UAM_ABC
+                true,
+#else
+                forced || dump_uam_sources,
+#endif
+            .notice = uam_compile_notice ? scrap_uam_notice_set : NULL,
+        };
+        program = deko_uam_resolve(&runtime_cache, code, CODE_BYTES, &shader_code_at,
+                                   id, &missing, &details, UAM_DIAG, UAM_DISK);
+        if (!program) fail("runtime UAM failed; see shader ID and NVPC in diagnostics", 0);
+        code_upload_pending |= shader_code_at != old_at;
+        return program;
+    }
+#endif
+#ifdef SCRAP_UAM_ABC
+    FILE *file = fopen(ABC_DIR "/legacy-missing.nvpc", "ab");
+#else
     FILE *file = fopen(MISSED_FILE, "ab");
+#endif
     if (file) {
         size_t written = fwrite(&missing, sizeof missing, 1, file);
         if (fclose(file) || written != 1) fprintf(stderr, "[DEKO3D] failed writing missing program\n");
@@ -862,7 +1099,7 @@ static Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
 
 static void select_raw_inputs(Nv2aRawBatch *batch)
 {
-    if (!program_count) ready();
+    if (!programs_ready) ready();
     Nv2aPshKey key;
     scrap_nv2a_pixel_key(batch->regs, &key);
     const Program *program = shader_for(batch, &key);
@@ -1029,7 +1266,6 @@ int scrap_deko_video_repeat(uint32_t w, uint32_t h, uint32_t logical_w, uint32_t
 
 static void dump_surface(const Image *image)
 {
-    static DkMemBlock readback;
     static uint32_t capacity;
     uint32_t size = image->width * image->height * 4;
     if (capacity < size) {
@@ -1106,6 +1342,9 @@ static void flip(void)
         slow_frames[0][0]=index+1;
     }
     deko_frame_timings.latest = sequence;
+#ifdef SCRAP_UAM_ABC
+    if (sequence == 1 || sequence % 30 == 0) abc_snapshot(sequence);
+#endif
     if (scrap_hitch_trace) {
         scrap_hitch_poll_stacks();
         hitch_frame.end_tick = armGetSystemTick();
@@ -2259,11 +2498,17 @@ static void draw_immediate(const Nv2aRawBatch *b, bool two_sided)
     }
     reserve(vertex_uploads + indices + 8192 + (table ? DESCRIPTOR_RESERVE : 0));
     uint64_t recording_start = profile_render ? armGetSystemTick() : 0;
-    const DkShader *fragment_shader = no_alpha ? program->fragment_no_alpha : &program->fragment;
+    const DkShader *fragment_shader = no_alpha ? program->fragment_no_alpha : program->fragment;
     if (depth_only) fragment_shader = NULL;
-    const DkShader *vertex_shader = position_only ? &depth_vertex : &program->vertex;
+    const DkShader *vertex_shader = position_only ? &depth_vertex : program->vertex;
     if (color->main_view && depth && b->xform==1)
         vertex_shader = position_only ? &zonly_vertex : &world_vertex;
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (code_upload_pending) {
+        dkCmdBufBarrier(commands, DkBarrier_Primitives, DkInvalidateFlags_Shader);
+        code_upload_pending = false;
+    }
+#endif
     if (bound_vertex != vertex_shader || bound_fragment != fragment_shader) {
         texture_binding.valid = false;
         texture_table.handles_valid = false;
@@ -2754,6 +2999,37 @@ void scrap_deko_finish(void)
 {
     flush_shadows();
     if (!device) return;
+    /* game_main already waited for PFIFO/PVIDEO and its companion producers.
+     * Deferred batches and all submitted command lists still own shader refs. */
     drain();
     dkQueueWaitIdle(queue);
+#ifdef SCRAP_SWITCH_RUNTIME_UAM
+    if (runtime_uam) {
+        if (uam_compile_notice) scrap_uam_notice_close();
+        deko_uam_destroy(runtime_cache);
+        runtime_cache = NULL;
+        fprintf(stderr, "[DEKO-UAM] queue idle; releasing shader code (%" PRIu32 " bytes)\n", shader_code_at);
+    }
+#endif
+    free(no_alpha_shaders);
+    no_alpha_shaders = NULL;
+    dkCmdBufDestroy(commands);
+    dkSwapchainDestroy(swapchain);
+    dkQueueDestroy(queue);
+    for (unsigned i = 0; i < 2; ++i) dkMemBlockDestroy(scanout[i].memory);
+    for (unsigned i = 0; i < colors.count; ++i) dkMemBlockDestroy(colors.items[i].image.memory);
+    for (unsigned i = 0; i < depths.count; ++i) dkMemBlockDestroy(depths.items[i].image.memory);
+    for (unsigned i = 0; i < MAX_TEXTURES; ++i)
+        if (textures[i].image.memory) dkMemBlockDestroy(textures[i].image.memory);
+    for (unsigned i = 0; i < 4; ++i)
+        if (feedback_images[i].memory) dkMemBlockDestroy(feedback_images[i].memory);
+    if (video.memory) dkMemBlockDestroy(video.memory);
+    if (readback) dkMemBlockDestroy(readback);
+    if (geometry_memory) dkMemBlockDestroy(geometry_memory);
+    if (hitch_timestamp_memory) dkMemBlockDestroy(hitch_timestamp_memory);
+    dkMemBlockDestroy(command_memory);
+    dkMemBlockDestroy(arena);
+    dkMemBlockDestroy(code);
+    dkDeviceDestroy(device);
+    device = NULL;
 }

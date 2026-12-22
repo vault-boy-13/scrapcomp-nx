@@ -27,20 +27,21 @@ if ($frameReplay -ne [bool]$FrameInput) { throw 'deko_game_frame requires -Frame
 if ($drawReplay -ne [bool]$DrawInput) { throw 'deko_nv2a_draw requires the directory produced by prepare_deko_replay.py' }
 if ($game) {
     $backend = 'deko3d'
+    $runtimeUam = $env:SCRAP_SWITCH_RUNTIME_UAM -cne 'OFF'
     if ($GuestDiagnostics) {
         foreach ($line in (Get-Content -LiteralPath $GuestDiagnostics)) {
             if ($line -cmatch '^RECOMP_GPU_BACKEND=(.*)$') { $backend = $Matches[1] }
+            if ($line -ceq 'RECOMP_DEKO_UAM=0') { $runtimeUam = $false }
         }
     }
     $deko = $backend -ceq 'deko3d'
     if (-not $deko -and $backend -cne 'opengl') { throw "Unknown GPU backend: $backend" }
-    if ($deko) {
-        if (-not $DekoShaders) { $DekoShaders = Join-Path $root 'build\switch-game\deko-shaders.bin' }
-        if (-not (Test-Path -LiteralPath $DekoShaders -PathType Leaf)) {
-            throw "Shader library missing at $DekoShaders. Build it with tools/build_deko_shaders.py or pass -DekoShaders."
-        }
-    } elseif ($DekoShaders) {
-        throw '-DekoShaders requires the deko3d backend'
+    if (-not $deko -and $DekoShaders) { throw '-DekoShaders requires the deko3d backend' }
+    if ($deko -and -not $runtimeUam -and -not $DekoShaders) {
+        $DekoShaders = Join-Path $root 'build\switch-game\deko-shaders.bin'
+    }
+    if ($DekoShaders -and -not (Test-Path -LiteralPath $DekoShaders -PathType Leaf)) {
+        throw "Shader library missing at $DekoShaders. Build it with tools/build_deko_shaders.py or pass -DekoShaders."
     }
 }
 $prepare = if ($game) { 'stage-game-emu' } else { 'emu-prepare' }
@@ -85,11 +86,21 @@ if ($game) {
         [IO.File]::WriteAllText($guestConfig, '')
     }
     Copy-Item -LiteralPath $guestConfig -Destination (Join-Path $runPath 'guest-diagnostics.env')
+    $shaderHashes = [ordered]@{}
     if ($deko) {
-        $shaderPath = Join-Path $appPath 'deko-shaders.bin'
-        Copy-Item -LiteralPath $DekoShaders -Destination $shaderPath
-        $shaderHash = (Get-FileHash -LiteralPath $shaderPath -Algorithm SHA256).Hash
-        Copy-Item -LiteralPath $shaderPath -Destination (Join-Path $runPath 'deko-shaders.bin')
+        if ($DekoShaders) {
+            $shaderPath = Join-Path $appPath 'deko-shaders.bin'
+            Copy-Item -LiteralPath $DekoShaders -Destination $shaderPath
+            Copy-Item -LiteralPath $shaderPath -Destination (Join-Path $runPath 'deko-shaders.bin')
+        }
+        # Existing optional seed files in this developer profile are not
+        # removed. Record any that the staged NRO could open.
+        foreach ($name in 'deko-shaders.bin', 'deko-shaders-usage.bin', 'deko-fragments-no-alpha.bin') {
+            $path = Join-Path $appPath $name
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $shaderHashes[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            }
+        }
     }
 }
 $arguments = @('--root-data-dir', ('"{0}"' -f $profileRoot), ('"{0}"' -f $nro))
@@ -139,7 +150,12 @@ if ($game) {
     $manifest['guest_diagnostics_sha256'] = (Get-FileHash -LiteralPath $guestConfig -Algorithm SHA256).Hash
     $manifest['guest_log_directory'] = $appPath
     $manifest['gpu_backend'] = $backend
-    if ($deko) { $manifest['deko_library_sha256'] = $shaderHash }
+    if ($deko) {
+        $manifest['deko_libraries_sha256'] = $shaderHashes
+        if ($shaderHashes.Contains('deko-shaders.bin')) {
+            $manifest['deko_library_sha256'] = $shaderHashes['deko-shaders.bin']
+        }
+    }
 }
 $manifest | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $runPath 'manifest.json')
 Write-Output "Launched $Probe; PID $($process.Id); logs: $runPath"

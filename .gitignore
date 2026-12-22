@@ -7,6 +7,8 @@
 /.deps/
 /runtime/xboxrecomp/
 /config/workspace.local.json
+/porting.local.json
+/config/porting.local.json
 # Machine-specific and game-derived audit/run reports stay local.
 /reports/
 # Local credentials and editor state.
@@ -18,8 +20,7 @@
 *.pem
 *.p12
 *.pfx
-prod.keys
-title.keys
+*.keys
 # Local Codex instructions, skills and their supporting references.
 /AGENTS.md
 /CLAUDE.md
@@ -41,6 +42,21 @@ title.keys
 *.xpr
 *.xbx
 *.xmv
+*.nca
+*.elf
+*.map
+*.nacp
+# Loose shader captures and local cache files must not be staged either.
+*.nvpc
+*.dksh
+*.dkshc
+progcache.bin
+deko-shaders*.bin
+deko-fragments-no-alpha.bin
+# Historical diagnostics tied to private captures and a machine-local reNut build.
+# Keep the existing working copies, not part of the public/source build.
+/tests/deko_glsl_parity.py
+/tools/uam/check_renut.py
 # Native runtime default log when the diagnostic EXE is launched manually.
 /xbox_kernel.log
 /.cache/

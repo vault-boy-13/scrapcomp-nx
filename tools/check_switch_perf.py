@@ -14,7 +14,9 @@ import time
 from urllib.parse import urlencode
 
 import check_switch_scene as scene
-from game_switch import BUILD, ROOT, STEM, build_inputs, ws
+from game_switch import ROOT, STEM, build_inputs, build_location, ws
+
+RUNTIME_UAM, BUILD, _ = build_location()
 
 REFERENCE = ROOT / 'runs/switch/20261210-stock-heavy/20261210T195013Z/scene.jpg'
 RUNS = ROOT / 'runs/switch/performance'
@@ -41,12 +43,13 @@ def save_json(path, value):
 def artifact(manifest_path, live):
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     if manifest_path == BUILD / 'manifest.json' and not live:
-        settings = {'gp_aot': True, 'native_xmv': True, 'trace_xpp': False}
+        settings = {'gp_aot': True, 'native_xmv': True, 'trace_xpp': False,
+                    'runtime_uam': RUNTIME_UAM}
         base = ROOT / 'generated' / ws.IMAGE['sha256'][:16]
         try:
             reusable = (all(manifest.get('settings', {}).get(key) == value
                             for key, value in settings.items())
-                        and manifest['inputs'] == build_inputs(base, gp_aot=True))
+                        and manifest['inputs'] == build_inputs(base, gp_aot=True, runtime_uam=RUNTIME_UAM))
         except FileNotFoundError:
             reusable = False
         if not reusable:

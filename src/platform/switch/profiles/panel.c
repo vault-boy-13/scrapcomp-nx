@@ -9,9 +9,9 @@
 enum {RES,AA,HUD,TRAFFIC,DETAIL,WALL,SKY,BAY,CPU,METER,CAP,FOG,LOCALITY,FADE,GLOW,SHADOW,OVERLAY,N};
 typedef struct {unsigned magic,serial,v[N],check;} Preset;
 static const unsigned presets[4][N]={
- {1,3,75,46,54,124,1,3,0,1,1,0,100,6,1,3,1},
- {0,3,75,40,54,156,1,2,1,1,1,0,100,16,1,3,1},
- {1,3,75,8,16,112,0,3,0,1,1,0,100,6,1,3,1},
+ {1,3,75,46,54,124,1,3,0,0,1,0,100,6,1,3,1},
+ {0,3,75,40,54,156,1,2,1,0,1,0,100,16,1,3,1},
+ {1,3,75,8,16,112,0,3,0,0,1,0,100,6,1,3,1},
  {1,3,75,12,46,124,1,3,1,0,1,0,0,6,1,3,1}
 };
 #define stock presets[profile]

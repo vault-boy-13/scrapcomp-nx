@@ -1,0 +1,94 @@
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -156,6 +156,9 @@
+ }
+ 
+ static HANDLE g_nv2a_ack_thread = NULL;
++#ifdef __SWITCH__
++static HANDLE g_nv2a_flag_worker, g_nv2a_tick_worker;
++#endif
+ static volatile LONG g_nv2a_ack_stop = 0;
+ static PVOID volatile s_nv2a_poll_hook;
+ 
+@@ -1448,15 +1451,43 @@
+     g_nv2a_ack_stop = 0;
+     g_nv2a_ack_thread = CreateThread(NULL, 0, nv2a_ack_thread,
+                                      g_nv2a_memory, 0, NULL);
++#ifdef __SWITCH__
++    g_nv2a_flag_worker = CreateThread(NULL, 0, nv2a_flag_thread, g_nv2a_memory, 0, NULL);
++    g_nv2a_tick_worker = CreateThread(NULL, 0, tick_count_thread, NULL, 0, NULL);
++#else
+     /* ponytail: not joined at shutdown; it only reads and writes guest RAM
+      * and stops with g_nv2a_ack_stop like the thread above. */
+     CloseHandle(CreateThread(NULL, 0, nv2a_flag_thread, g_nv2a_memory, 0, NULL));
+     CloseHandle(CreateThread(NULL, 0, tick_count_thread, NULL, 0, NULL));
++#endif
+     if (g_nv2a_ack_thread) {
+         fprintf(stderr, "  NV2A busy-bit ack: %zu register(s) acknowledged\n",
+                 sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]));
+     }
+ }
++
++#ifdef __SWITCH__
++int xbox_Nv2aStopProducers(void)
++{
++    InterlockedExchange(&g_nv2a_ack_stop, 1);
++    __atomic_store_n(&s_nv2a_poll_hook, NULL, __ATOMIC_RELEASE);
++    HANDLE *const workers[] = {&g_nv2a_ack_thread, &g_nv2a_flag_worker, &g_nv2a_tick_worker};
++    for (unsigned i = 0; i < sizeof workers / sizeof *workers; ++i) {
++        HANDLE worker = *workers[i];
++        if (!worker) continue;
++        DWORD status = WaitForSingleObject(worker, 10000);
++        if (status != WAIT_OBJECT_0) {
++            fprintf(stderr, "[NV2A] producer %u did not quiesce: 0x%08x\n", i, (unsigned)status);
++            return 0;
++        }
++        /* Switch compat signals the handle after the worker's entry returns.
++         * No callback or guest memory access can outlive this wait. */
++        CloseHandle(worker);
++        *workers[i] = NULL;
++    }
++    return 1;
++}
++#endif
+ 
+ /* Separate allocation for Xbox kernel address space (0x80010000+).
+  * Some RenderWare code reads the kernel PE header to detect features. */
+@@ -3201,16 +3232,21 @@
+ 
+ void xbox_MemoryLayoutShutdown(void)
+ {
++#ifdef __SWITCH__
++    if (!xbox_Nv2aStopProducers()) exit(83);
++#endif
+     if (g_kernel_memory) {
+         VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
+         g_kernel_memory = NULL;
+     }
++#ifndef __SWITCH__
+     if (g_nv2a_ack_thread) {
+         InterlockedExchange(&g_nv2a_ack_stop, 1);
+         WaitForSingleObject(g_nv2a_ack_thread, 1000);
+         CloseHandle(g_nv2a_ack_thread);
+         g_nv2a_ack_thread = NULL;
+     }
++#endif
+     if (g_nv2a_memory) {
+         VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
+         g_nv2a_memory = NULL;
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -222,6 +222,11 @@
+ void xbox_Nv2aVblankTaken(void);
+ /* Install once before guest execution; runs on the NV2A executor/GL owner. */
+ int xbox_Nv2aInstallPollHook(void (*poll)(void));
++#ifdef __SWITCH__
++/* Stop PFIFO/PVIDEO and its register/tick producers before releasing the
++ * renderer or guest RAM. Returns zero on wait failure; do not free on zero. */
++int xbox_Nv2aStopProducers(void);
++#endif
+ 
+ /* Route guest addresses [lo, hi) to a device model for code lifted with
+  * tools.recomp --mmio-sections (its MMIO_RD/MMIO_WR accessors call

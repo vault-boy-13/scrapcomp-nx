@@ -9,38 +9,6 @@ import subprocess
 import tempfile
 
 import workspace as ws
-from prepare_deko_replay import deko_shader
-
-
-def fragment_shader(source, early_depth=False):
-    # Keep the GL emitter's NV2A combiner and bump-map math. Supply explicit
-    # interfaces for UAM matching the vertex emitter and FragmentUniforms.
-    declarations, separator, body = source.partition('void main() {\n')
-    if not separator or not declarations.startswith('#version 330 core\n'):
-        raise RuntimeError('Unexpected fragment shader interface')
-    varyings = ('vD0', 'vD1', 'vT0', 'vT1', 'vT2', 'vT3', 'vFog')
-    inputs = [f'layout(location = {i}) in {"float" if name == "vFog" else "vec4"} {name};'
-              for i, name in enumerate(varyings)]
-    samplers = [f'layout(binding = {i + 2}) uniform sampler2D t{i};' for i in range(4)]
-    # Texture shade modes can still discard fragments after removing alpha
-    # testing. Forced early tests would change their depth/stencil writes.
-    early_tests = ('layout(early_fragment_tests) in;',) if early_depth and not re.search(
-        r'\b(?:discard|gl_FragDepth|gl_SampleMask)\b', body) else ()
-    return '\n'.join([
-        '#version 460',
-        *early_tests,
-        *inputs,
-        *samplers,
-        'layout(std140, binding = 1) uniform FsU {',
-        '    vec2 u_tscale[4];',
-        '    vec4 u_c0[8]; vec4 u_c1[8];',
-        '    vec4 u_fc0; vec4 u_fc1; vec4 u_fogcolor;',
-        '    int u_alpha_func; float u_alpha_ref;',
-        '    vec4 u_bump[4]; vec2 u_bump_lum[4];',
-        '};',
-        'layout(location = 0) out vec4 fragColor;',
-        separator + body,
-    ])
 
 
 def vertex_usage(source):
@@ -109,7 +77,7 @@ class ShaderCache:
 def build_no_alpha(cache, records, output):
     groups = {}
     for source in records:
-        glsl = fragment_shader(source.read_text(encoding='utf-8'), early_depth=True)
+        glsl = source.read_text(encoding='utf-8')
         groups.setdefault(glsl, []).append(source)
     with output.open('wb') as result:
         result.write(struct.pack('<4sI', b'SDO1', len(groups)))
@@ -156,9 +124,10 @@ def verify_library(path):
 
 def capture():
     import game_host
+    from game_switch import build_location
     from switch_identity import verify
 
-    folder = ws.ROOT / 'build/switch-game'
+    _, folder, _ = build_location()
     nro = folder / 'scrapcomp_switch.nro'
     manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
     if (ws.digest(nro) != manifest['outputs'][nro.name]
@@ -172,13 +141,26 @@ def capture():
                          quiet_gpu=True, gp_replay='215,128', expect_orbit=True, shader_capture=True)
 
 
+def exporter_sources(root):
+    shader = root / 'runtime/xboxrecomp/src/nv2a_gl'
+    runtime = root / 'src/runtime'
+    return [root / 'tools/nv2a_shader_export.c', runtime / 'nv2a_deko_shader.c',
+            runtime / 'nv2a_deko_glsl.c', shader / 'gl_vsh.c', shader / 'gl_psh.c']
+
+
+def compile_exporter(work, tools):
+    sources = exporter_sources(ws.ROOT)
+    exporter = work / 'nv2a_shader_export.exe'
+    ws.run([tools['host_compiler'], '/nologo', '/std:c11', '/O2',
+            f'/I{sources[1].parent}', f'/I{sources[-1].parent}', f'/Fe:{exporter}', *sources],
+           name='deko-shader-exporter', cwd=work, env=ws.vs_environment(tools))
+    return exporter
+
+
 def build(caches, output, usage=False, no_alpha=False):
     caches = [cache.resolve(strict=True) for cache in caches]
     tools = ws.paths()
-    env = ws.vs_environment(tools)
     root = ws.ROOT
-    shader = root / 'runtime/xboxrecomp/src/nv2a_gl'
-    runtime = root / 'src/runtime'
     uam = tools['dkp'] / 'tools/bin/uam.exe'
     expected_uam = json.loads((root / 'config/dependencies.lock.json').read_text())['tool_binaries']['uam']['sha256']
     if ws.digest(uam) != expected_uam:
@@ -187,11 +169,7 @@ def build(caches, output, usage=False, no_alpha=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         work = Path(temporary)
-        exporter = work / 'nv2a_shader_export.exe'
-        ws.run([tools['host_compiler'], '/nologo', '/std:c11', '/O2', f'/I{shader}',
-                f'/I{runtime}', f'/Fe:{exporter}', root / 'tools/nv2a_shader_export.c',
-                runtime / 'nv2a_deko_shader.c', shader / 'gl_vsh.c', shader / 'gl_psh.c'],
-               name='deko-shader-exporter', cwd=work, env=env)
+        exporter = compile_exporter(work, tools)
         for cache in caches:
             if not cache.is_file() or not cache.stat().st_size:
                 raise ValueError(f'Empty or invalid NVPC input: {cache}')
@@ -216,10 +194,10 @@ def build(caches, output, usage=False, no_alpha=False):
             result.write(struct.pack('<4sI', b'SDU1' if usage else b'SDK2', len(records)))
             for vertex in records:
                 compiled = []
-                vertex_glsl = deko_shader(vertex.read_text(encoding='utf-8'), 'vert')
+                vertex_glsl = vertex.read_text(encoding='utf-8')
                 for stage in ('vert', 'frag'):
                     source = vertex.with_suffix('.' + stage)
-                    glsl = vertex_glsl if stage == 'vert' else fragment_shader(source.read_text(encoding='utf-8'))
+                    glsl = vertex_glsl if stage == 'vert' else source.read_text(encoding='utf-8')
                     key = stage, glsl
                     if key not in compiled_sources:
                         compiled_sources[key] = shader_cache.compile(glsl, source, stage)

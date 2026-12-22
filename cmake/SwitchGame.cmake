@@ -96,6 +96,44 @@ target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrap
     "-Wl,--wrap=WaitForSingleObject" "-Wl,--wrap=WaitForMultipleObjects"
     "-Wl,--wrap=SleepConditionVariableCS" "-Wl,--wrap=sub_002AAFA0")
 target_link_libraries(scrapcomp_switch PRIVATE xboxrecomp EGL glapi drm_nouveau deko3dd nx m)
+option(SCRAP_SWITCH_RUNTIME_UAM "Link the synchronous deko3d UAM resolver" ON)
+if(SCRAP_SWITCH_RUNTIME_UAM)
+    # The pinned CPU compiler and bridge are prelinked into one object with
+    # local Mesa symbols. Existing SDL2/Mesa stays isolated for the legacy
+    # diagnostic renderer and audio linkage; UAM does not resolve into it.
+    set(SCRAP_UAM_RUNTIME_OBJECT "" CACHE STRING "Path to verified uam-runtime.o")
+    # RTK is a native Windows process, so MSYS may convert the argument
+    # to drive form before the POSIX CMake sees it.
+    if(SCRAP_UAM_RUNTIME_OBJECT)
+        execute_process(COMMAND cygpath -u "${SCRAP_UAM_RUNTIME_OBJECT}"
+            OUTPUT_VARIABLE scrap_uam_object OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+    if(NOT IS_ABSOLUTE "${scrap_uam_object}" OR NOT EXISTS "${scrap_uam_object}")
+        message(FATAL_ERROR "Prepare UAM with tools/uam/build.py and pass SCRAP_UAM_RUNTIME_OBJECT")
+    endif()
+    set_source_files_properties("${scrap_uam_object}" PROPERTIES EXTERNAL_OBJECT TRUE)
+    include("${CMAKE_CURRENT_LIST_DIR}/UamCacheIdentity.cmake")
+    execute_process(COMMAND cygpath -u "$ENV{DEVKITPRO}"
+        OUTPUT_VARIABLE scrap_uam_dkp OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    scrap_uam_cache_identity("${CMAKE_CURRENT_BINARY_DIR}/scrap_uam_cache_identity.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${scrap_uam_dkp}" "${scrap_uam_object}")
+    set_property(SOURCE src/platform/switch/nv2a_deko_uam.c APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+    target_sources(scrapcomp_switch PRIVATE src/runtime/nv2a_deko_glsl.c
+        src/platform/switch/nv2a_deko_uam.c src/platform/switch/nv2a_deko_uam_disk.c
+        src/platform/switch/uam_compile_notice.c
+        "${scrap_uam_object}")
+    set_property(SOURCE src/platform/switch/main.c src/platform/switch/nv2a_deko.c
+        APPEND PROPERTY COMPILE_DEFINITIONS SCRAP_SWITCH_RUNTIME_UAM=1)
+    option(SCRAP_SWITCH_UAM_ABC "Build an isolated legacy/cold/warm benchmark candidate" OFF)
+    if(SCRAP_SWITCH_UAM_ABC)
+        set_property(SOURCE src/platform/switch/main.c src/platform/switch/nv2a_deko.c
+            APPEND PROPERTY COMPILE_DEFINITIONS SCRAP_UAM_ABC=1)
+    endif()
+    set_property(TARGET scrapcomp_switch PROPERTY LINKER_LANGUAGE CXX)
+endif()
+
 option(SCRAP_SWITCH_NATIVE_XMV "Use the native WMV2 codec for Scrapland XMV playback" OFF)
 if(SCRAP_SWITCH_NATIVE_XMV)
     execute_process(COMMAND cygpath -u "$ENV{DEVKITPRO}"

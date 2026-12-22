@@ -1,6 +1,6 @@
 # Профили рендера Scrapland на Switch
 
-При сборке `tools/scene_catalog.py` читает локальный `original/Data.packed`. Сводка попадает в `build/switch-game/scene_report.json`. Таблицы геометрии, иконка и NRO остаются в каталоге сборки. Заголовок берётся из сертификата `original/Default.xbe`, иконка из `original/UDATA/454c0001/TitleImage.xbx`. Для её преобразования нужен FFmpeg в PATH.
+При сборке `tools/scene_catalog.py` читает локальный `original/Data.packed`. Сводка попадает в `build/switch-game-uam/scene_report.json` (в сборке без UAM: `build/switch-game/scene_report.json`). Таблицы геометрии, иконка и NRO остаются в каталоге сборки. Заголовок берётся из сертификата `original/Default.xbe`, иконка из `original/UDATA/454c0001/TitleImage.xbx`. Для её преобразования нужен FFmpeg в PATH.
 
 | Профиль | Признак в текущем издании | Что регулирует |
 | --- | --- | --- |

@@ -38,8 +38,8 @@ def strings(section):
 snap=strings(gl.split('#define NV2A_SNAP_VK_GLSL',1)[1].split('/*',1)[0])
 pre=gl.split('static const char s_vk_prelude[] =',1)[1].split('int nv2a_shader_vk;',1)[0]
 left,right=pre.split('NV2A_SNAP_VK_GLSL')
-light,body=gl.split('const char *nv2a_gl_vsh_lighting(void)',1)[1].split('const char *nv2a_gl_vsh_fixed(void)')
-body=body.split('static const char body[] =',1)[1].split('return nv2a_shader_vk',1)[0]
+light,body=gl.split('const char *nv2a_gl_vsh_lighting(void)',1)[1].split('const char *nv2a_gl_vsh_fixed_dialect(int vk)')
+body=body.split('static const char body[] =',1)[1].split('return vk',1)[0]
 src=strings(left)+snap+strings(right)+strings(light)+strings(body).split('\n',1)[1]
 assert src.count('void main()')==1 and 'vec2 nv2a_snap' in src and 'NV2A_FFP_LIGHTING' in src
 bins=''

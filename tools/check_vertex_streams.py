@@ -1,8 +1,9 @@
 """Verify the Switch build copies and exercise their buffer lifetime rules."""
-from pathlib import Path
 import random
 
-BUILD = Path(__file__).resolve().parents[1] / 'build/switch-game'
+from game_switch import build_location
+
+_, BUILD, _ = build_location()
 
 
 def check_sequential(text, capacity, original, stride, name, append):

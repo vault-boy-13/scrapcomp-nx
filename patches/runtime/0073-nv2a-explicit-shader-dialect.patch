@@ -1,0 +1,226 @@
+diff --git a/src/nv2a_gl/gl_vsh.c b/src/nv2a_gl/gl_vsh.c
+--- a/src/nv2a_gl/gl_vsh.c
++++ b/src/nv2a_gl/gl_vsh.c
+@@ -56,10 +56,9 @@
+ }
+ 
+ static const char *const s_swz = "xyzw";
+-extern int nv2a_shader_vk;
+ 
+ /* Source A (0), B (1) or C (2) as a GLSL vec4 expression. */
+-static void src(Out *o, const uint32_t *t, int which, int consts_local)
++static void src(Out *o, const uint32_t *t, int which, int consts_local, int vk)
+ {
+     uint32_t mux, reg, neg, sw;
+     char comp[5];
+@@ -93,7 +92,7 @@
+         uint32_t ci = f(t, 1, 13, 8);
+         const char *arr = consts_local ? "cl" : "c";
+         /* Vulkan: one 192-constant set per instance (nv2a_vk instancing). */
+-        const char *base = nv2a_shader_vk && !consts_local ? "nv2a_ib + " : "";
++        const char *base = vk && !consts_local ? "nv2a_ib + " : "";
+         if (f(t, 3, 1, 1))
+             emit(o, "%s[%sclamp(%u + a0, 0, 191)].%s", arr, base, ci, comp);
+         else
+@@ -131,8 +130,8 @@
+     "oT0", "oT1", "oT2", "oT3",
+ };
+ 
+-int nv2a_gl_vsh_program(const uint32_t (*prog)[4], uint32_t slots,
+-                        uint32_t start, char *buf, size_t cap)
++int nv2a_gl_vsh_program_dialect(const uint32_t (*prog)[4], uint32_t slots,
++                               uint32_t start, char *buf, size_t cap, int vk)
+ {
+     Out o = { buf, cap, 0 };
+     uint32_t pc;
+@@ -150,7 +149,7 @@
+     emit(&o, "    int a0 = 0;\n");
+     if (writes_consts)
+         emit(&o, "    vec4 cl[192];\n    for (int i = 0; i < 192; i++) cl[i] = c[%si];\n",
+-             nv2a_shader_vk ? "nv2a_ib + " : "");
++             vk ? "nv2a_ib + " : "");
+ 
+     for (pc = start; pc < slots; pc++) {
+         const uint32_t *t = prog[pc];
+@@ -159,11 +158,11 @@
+         uint32_t rd = f(t, 3, 20, 4);
+ 
+         emit(&o, "    { /* %u */\n        vec4 A = ", pc);
+-        src(&o, t, 0, writes_consts);
++        src(&o, t, 0, writes_consts, vk);
+         emit(&o, ";\n        vec4 B = ");
+-        src(&o, t, 1, writes_consts);
++        src(&o, t, 1, writes_consts, vk);
+         emit(&o, ";\n        vec4 C = ");
+-        src(&o, t, 2, writes_consts);
++        src(&o, t, 2, writes_consts, vk);
+         emit(&o, ";\n        vec4 m = vec4(0.0), l = vec4(0.0);\n");
+ 
+         switch (mac) {
+@@ -359,9 +358,9 @@
+ 
+ int nv2a_shader_vk;
+ 
+-const char *nv2a_gl_vsh_prelude(void)
+-{
+-    if (nv2a_shader_vk)
++const char *nv2a_gl_vsh_prelude_dialect(int vk)
++{
++    if (vk)
+         return s_vk_prelude;
+     return
+         "#version 330 core\n"
+@@ -436,9 +435,9 @@
+     "    vT0 = oT0; vT1 = oT1; vT2 = oT2; vT3 = oT3; vFog = oFog.x;\n" \
+     "}\n"
+ 
+-const char *nv2a_gl_vsh_main_program(void)
+-{
+-    if (nv2a_shader_vk)
++const char *nv2a_gl_vsh_main_program_dialect(int vk)
++{
++    if (vk)
+         return NV2A_VSH_MAIN("    nv2a_ib = gl_InstanceIndex * 192;\n");
+     return NV2A_VSH_MAIN("");
+ }
+@@ -520,7 +519,7 @@
+         "}\n";
+ }
+ 
+-const char *nv2a_gl_vsh_fixed(void)
++const char *nv2a_gl_vsh_fixed_dialect(int vk)
+ {
+     /* Vulkan: u_xform is a member of the prelude's uniform block. */
+     static const char decl[] = "uniform int u_xform;      /* 0 pre-transformed, 1 fixed-function */\n";
+@@ -578,5 +577,27 @@
+         "#endif\n"
+         "    vT0 = v9; vT1 = v10; vT2 = v11; vT3 = v12; vFog = nv2a_fixed_fog();\n"
+         "}\n";
+-    return nv2a_shader_vk ? body + sizeof decl - 1 : body;
+-}
++    return vk ? body + sizeof decl - 1 : body;
++}
++
++/* Compatibility entrypoints for the existing GL/VK renderers and capture. */
++int nv2a_gl_vsh_program(const uint32_t (*prog)[4], uint32_t slots,
++                        uint32_t start, char *buf, size_t cap)
++{
++    return nv2a_gl_vsh_program_dialect(prog, slots, start, buf, cap, nv2a_shader_vk);
++}
++
++const char *nv2a_gl_vsh_prelude(void)
++{
++    return nv2a_gl_vsh_prelude_dialect(nv2a_shader_vk);
++}
++
++const char *nv2a_gl_vsh_main_program(void)
++{
++    return nv2a_gl_vsh_main_program_dialect(nv2a_shader_vk);
++}
++
++const char *nv2a_gl_vsh_fixed(void)
++{
++    return nv2a_gl_vsh_fixed_dialect(nv2a_shader_vk);
++}
+diff --git a/src/nv2a_gl/gl_vsh.h b/src/nv2a_gl/gl_vsh.h
+--- a/src/nv2a_gl/gl_vsh.h
++++ b/src/nv2a_gl/gl_vsh.h
+@@ -26,4 +26,12 @@
+ /* GL fixed-function lighting; insert before fixed() after the prelude. */
+ const char *nv2a_gl_vsh_lighting(void);
+ 
++/* Explicit dialect variants; do not read or write nv2a_shader_vk.
++ * vk=1: explicit locations/std140 and [0,1] clip depth; vk=0: GL 3.30. */
++int nv2a_gl_vsh_program_dialect(const uint32_t (*prog)[4], uint32_t slots,
++                               uint32_t start, char *buf, size_t cap, int vk);
++const char *nv2a_gl_vsh_prelude_dialect(int vk);
++const char *nv2a_gl_vsh_main_program_dialect(int vk);
++const char *nv2a_gl_vsh_fixed_dialect(int vk);
++
+ #endif
+diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
+--- a/src/nv2a_gl/gl_psh.c
++++ b/src/nv2a_gl/gl_psh.c
+@@ -256,7 +256,7 @@
+     }
+ }
+ 
+-static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
++static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k, int vk)
+ {
+     /* DOTPRODUCT supplies the first coordinate for the next DOT_ST stage. */
+     if (mode == 0x11 && t >= 1 && t <= 2 && dot_mapping(k, t) <= 1) {
+@@ -276,7 +276,7 @@
+     case 7:                                          /* BUMPENVMAP_LUM */
+         if (t == 0) {
+             emit(o, "    vec4 T0 = vec4(0.0);\n");
+-        } else if (!nv2a_shader_vk) {
++        } else if (!vk) {
+             int source = input_stage(k, t);
+             /* Textures are uploaded as UNORM bytes. Interpret the bump's
+              * blue/green lanes as signed bytes, not expand-normal values.
+@@ -322,7 +322,7 @@
+         /* Car reflections. The direction is (s, t, r), not divided by q
+          * (xemu does the same). Vulkan only: nv2a_vk binds cube views,
+          * nv2a_gl does not, so GL still reads black. */
+-        if (nv2a_shader_vk)
++        if (vk)
+             emit(o, "    vec4 T%d = texture(t%d, vT%d.xyz);\n", t, t, t);
+         else
+             emit(o, "    vec4 T%d = vec4(0.0);\n", t);
+@@ -336,7 +336,7 @@
+     }
+ }
+ 
+-static int psh_emit(const Nv2aPshKey *k, char *buf, size_t cap, int alpha_test)
++int nv2a_gl_psh_dialect(const Nv2aPshKey *k, char *buf, size_t cap, int alpha_test, int vk)
+ {
+     Out o = { buf, cap, 0 };
+     uint32_t count = k->control & 0xFF;
+@@ -344,7 +344,7 @@
+ 
+     if (count > 8)
+         count = 8;
+-    if (nv2a_shader_vk) {
++    if (vk) {
+         /* Vulkan (nv2a_vk): std140 block at binding 1 -- vec2 array
+          * elements take 16 bytes -- and samplers at bindings 2..5,
+          * samplerCube for a CUBE_MAP stage. */
+@@ -384,7 +384,7 @@
+         "out vec4 fragColor;\n"
+         "void main() {\n");
+     for (i = 0; i < 4; i++)
+-        tex_fetch(&o, (int)i, (k->shader_program >> (5 * i)) & 0x1F, k);
++        tex_fetch(&o, (int)i, (k->shader_program >> (5 * i)) & 0x1F, k, vk);
+     emit(&o,
+         "    vec4 ZERO = vec4(0.0);\n"
+         "    vec4 V0 = vD0, V1 = vD1;\n"
+@@ -432,7 +432,7 @@
+ 
+ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
+ {
+-    return psh_emit(k, buf, cap, 1);
++    return nv2a_gl_psh_dialect(k, buf, cap, 1, nv2a_shader_vk);
+ }
+ 
+ /* The same shader without the alpha test's discard, for draws with the test
+@@ -440,5 +440,5 @@
+  * before it runs (early Z). Texture-kill discards stay. */
+ int nv2a_gl_psh_no_alpha_test(const Nv2aPshKey *k, char *buf, size_t cap)
+ {
+-    return psh_emit(k, buf, cap, 0);
+-}
++    return nv2a_gl_psh_dialect(k, buf, cap, 0, nv2a_shader_vk);
++}
+diff --git a/src/nv2a_gl/gl_psh.h b/src/nv2a_gl/gl_psh.h
+--- a/src/nv2a_gl/gl_psh.h
++++ b/src/nv2a_gl/gl_psh.h
+@@ -41,4 +41,8 @@
+ /* The same without the alpha test (ALPHA_TEST_ENABLE 0 or ALPHA_FUNC ALWAYS). */
+ int nv2a_gl_psh_no_alpha_test(const Nv2aPshKey *k, char *buf, size_t cap);
+ 
++/* Explicit dialect variant without reading or writing nv2a_shader_vk.
++ * vk=0 retains GL's bump-map path; vk=1 uses the existing Vulkan ABI. */
++int nv2a_gl_psh_dialect(const Nv2aPshKey *k, char *buf, size_t cap, int alpha_test, int vk);
++
+ #endif

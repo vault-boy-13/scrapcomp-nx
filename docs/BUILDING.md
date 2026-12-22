@@ -9,7 +9,7 @@ Use native 64-bit Windows and PowerShell. These are versions used in validation,
 | Tool | Install or verify |
 |---|---|
 | [Git for Windows](https://gitforwindows.org/), [RTK](https://github.com/rtk-ai/rtk), [Python for Windows](https://www.python.org/downloads/windows/) | Put Git and RTK on PATH. Use native CPython 3.12 (tested 3.12.10), with the Windows Python launcher, venv and pip. Git 2.51.0.windows.1 and RTK 0.44.2 were used. Python packages are pinned in [the requirements lock](../config/python-requirements.lock.txt); use PyPI or a matching local wheel cache. |
-| [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) | Install **Desktop development with C++**, the x64 MSVC compiler, a Windows SDK and CMake tools for Windows (includes Ninja). The project locates Build Tools via vswhere. Build Tools 18 / MSVC 14.51.36231 were used. These are needed for the documented host checks and optional host capture. |
+| [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) | Install **Desktop development with C++**, the x64 MSVC compiler, a Windows SDK and CMake tools for Windows (includes Ninja). The project locates Build Tools via vswhere. Build Tools 18 / MSVC 14.51.36231 were used. These are needed for the host checks and automatic shader capture. |
 | [devkitPro](https://devkitpro.org/wiki/Getting_Started) | Install the Windows distribution with MSYS2 and the Switch packages listed below. Use its shell for pacman, not for the native Python commands further down. |
 | [FFmpeg CLI for Windows](https://ffmpeg.org/download.html) | Put ffmpeg.exe on PATH for the NRO icon conversion (tested 9.0.2). This CLI is separate from the optional Switch FFmpeg libraries. |
 
@@ -101,7 +101,7 @@ rtk proxy .\.venv\Scripts\python.exe -B -X utf8 tools/game_host.py gp-replay-orb
 rtk proxy .\.venv\Scripts\python.exe -B -X utf8 tools/generate_gp_aot.py --replay "runs/host/<run-id>/gp-replay.bin"
 ```
 
-This creates `.deps/xemu-dsp-switch/gp_aot_blocks.inc`. The Windows game build can fetch the pinned SDL2 development archive from its official source. After preparing these inputs and setting the options, rerun `build-game-switch`. The documented capture route was not rerun during the documentation check.
+This creates `.deps/xemu-dsp-switch/gp_aot_blocks.inc`. The Windows game build can fetch the pinned SDL2 development archive from its official source. After preparing these inputs and setting the options, rerun `build-game-switch`. If you already completed step 4, reuse its verified gp-replay.bin and skip the first two commands above.
 
 ## 4. Verify the artifact, then prepare the SD files
 
@@ -121,16 +121,33 @@ $m | Select-Object created_utc, xbe_sha256, settings, artifact_directory
 
 Check the displayed XBE hash and settings against this run. Record `git rev-parse HEAD` separately: the manifest identifies inputs and output bytes, not a Git commit by itself. After changing inputs, rerun the wrapper and recheck a fresh manifest rather than relying on an old NRO's timestamp.
 
-For deko3d gameplay, a **local shader library** is a separate SD input. It is not packed into the NRO or distributed in Git. The project includes an NVPC-to-DKSH converter:
+### Create the required shader library
+
+On the same Windows PC, use an interactive desktop with a working OpenGL driver. Keep the complete Xbox disc tree in `original/` and the generated files from step 3. Run this from the checkout root after verifying the NRO. The command builds the Windows host if needed (including a pinned SDL2 download), then drives it automatically. Allow several minutes for compilation and up to 260 seconds for gameplay. Leave the game window alone.
 
 ```powershell
-# Replace the placeholder with an NVPC cache recorded from your copy of the game:
-rtk proxy .\.venv\Scripts\python.exe -B -X utf8 tools/build_deko_shaders.py "runs/host/<run-id>/progcache.bin"
+rtk proxy .\.venv\Scripts\python.exe -B -X utf8 -u tools/build_deko_shaders.py --capture
+if ($LASTEXITCODE -ne 0) { throw 'Shader capture failed. Do not install an earlier library.' }
 ```
 
-The Windows diagnostic OpenGL game path records `progcache.bin` in its run directory when it reaches draws. The coverage depends on the scenes visited; a first run is not proof of full shader coverage. This is a source of inputs for deko3d, not a second recommended Switch renderer. A missing entry on Switch writes `diag/deko-missing.nvpc` if that directory exists; add it as another input to the converter along with the original cache and rebuild the library. Rebuilding the library does not require relinking the NRO.
+This runs the recompiled Xbox game with a fresh save directory. You need no Windows edition of Scrapland, prior saves or recorded shaders. The Xbox code sets NV2A combiner registers, texture stages and vertex instructions at draw time. The host records the combinations it encounters in `runs/host/<run-id>/progcache.bin`. The converter generates GLSL and runs devkitPro's hash-checked `uam.exe` to compile Switch DKSH. It checks the nonempty SDK2 library, key order, stage headers, sizes and code budget before replacing `build/switch-game/deko-shaders.bin` next to the NRO. Keep the printed cache path, program count and SHA-256. These checks do not run the shaders on hardware.
+
+The tested fresh run passed the startup logos, new-game menus and opening sequence, then rendered early Orbit gameplay with the HUD. It produced 23 distinct program keys. The script checks Orbit load evidence and a 128-frame DSP replay before converting. The replay checks host progression and audio state. It cannot certify graphics coverage. Menu timing, camera views, other locations and later effects may need additional entries. The program count is an observation, not a required value.
+
+### Install and extend coverage
 
 Copy `build/switch-game/scrapcomp_switch.nro` and the converter's default `build/switch-game/deko-shaders.bin` to `/switch/scrapcomp-nx/` on your SD card. Copy your complete `original/` contents into `/switch/scrapcomp-nx/game/` (so `game/Default.xbe` exists), not beside that directory. Launch the NRO from a homebrew environment that provides application-mode memory. Leave `saves/` intact when updating an existing install. Neither historical hardware tests nor a successful local link establish a complete playthrough or stable stock-clock performance.
+
+Create `/switch/scrapcomp-nx/diag/` before playing. If updating an older install, back up any optional `deko-shaders-usage.bin` outside the install folder. A valid usage library takes precedence over the new SDK2 file.
+
+On a missing program the Switch build attempts to append its record to `diag/deko-missing.nvpc` and stops. Copy that file back to the PC, for example to `runs/missing-01.nvpc`. Replace the run ID below with the one printed by `--capture`. Include **all** earlier NVPC files on each update, since the converter replaces the library and deduplicates program keys. Keep the originals.
+
+```powershell
+rtk proxy .\.venv\Scripts\python.exe -B -X utf8 tools/build_deko_shaders.py "runs/host/<run-id>/progcache.bin" "runs/missing-01.nvpc"
+if ($LASTEXITCODE -ne 0) { throw 'Shader update failed' }
+```
+
+Copy only the updated `deko-shaders.bin` back to the same SD folder. No NRO rebuild or new host run is needed.
 
 ## 5. Troubleshooting
 
@@ -141,6 +158,8 @@ Copy `build/switch-game/scrapcomp_switch.nro` and the converter's default `build
 | XBE mismatch, seed/CFG/hash guard or stale codegen manifest | Recheck the disc revision; rerun `analyze` and `generate` in the same checkout after a source/config change. Do not edit generated C by hand to silence a guard. |
 | CMake cannot find Switch libraries or the icon | Check devkitPro packages and SDK location; check the three required disc files and the FFmpeg CLI. Inspect the first actual error in `build/logs/switch-game-build.log`. |
 | GP AOT include missing, or FFmpeg link failure | Use the first-build settings, or generate GP AOT locally and install the optional native XMV packages. |
+| Missing `CMakeFiles/rules.ninja` after configure, or stale host build | Run `chcp 65001` in PowerShell, then `rtk proxy .\.venv\Scripts\python.exe -B -X utf8 tools/workspace.py build-game-host`. Check `build/logs/game-host-configure.log` and rerun `--capture` after a successful build. |
+| Shader capture fails | Check the printed run's `host.log`, frame dumps and `gp-replay-report.json` if present. Verify OpenGL, the complete disc tree and scripted input progression. A stop, timeout or failed replay is not a successful capture. |
 | `cannot open deko3d shader library`, missing shader, or an in-game stop | Verify the SD paths and local shader coverage. Preserve `stderr.log`, the reported unresolved address if any, and the matching build manifest/ELF. A reached unresolved function is a bug, not an instruction to replace it with a no-op. |
 
 See [hardware test scope](STATUS.md), [dependency and validation evidence](DEPENDENCIES.md), and [third-party notices](../THIRD_PARTY_NOTICES.md). Built NROs and generated game material are for local testing; this guide does not establish redistribution permission.

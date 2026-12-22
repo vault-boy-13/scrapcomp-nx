@@ -122,6 +122,56 @@ def build_no_alpha(cache, records, output):
     print(f'{len(groups)} distinct no-alpha fragment shaders')
 
 
+def verify_library(path):
+    """Check SDK2 ordering, stage boundaries and the Switch code budget before publication."""
+    data = path.read_bytes()
+    if len(data) < 8 or data[:4] != b'SDK2':
+        raise ValueError(f'Invalid SDK2 header: {path}')
+    count, = struct.unpack_from('<I', data, 4)
+    if not 1 <= count <= 4096:
+        raise ValueError(f'Invalid SDK2 program count: {count}')
+    offset, previous, used = 8, -1, 0
+    for index in range(count):
+        if offset + 16 > len(data):
+            raise ValueError(f'Truncated directory at program {index}')
+        key, vertex, fragment = struct.unpack_from('<QII', data, offset)
+        if key <= previous:
+            raise ValueError(f'Duplicate or unordered program {key:016x}')
+        previous = key
+        offset += 16
+        for stage, size in enumerate((vertex, fragment)):
+            if size < 32 or offset + size > len(data):
+                raise ValueError(f'Truncated DKSH for {key:016x}, stage {stage}')
+            magic, header, control, code, table, entries = struct.unpack_from('<4s5I', data, offset)
+            if (magic != b'DKSH' or not 24 <= header <= table <= control - 4
+                    or not code or control + code != size or entries != 1
+                    or struct.unpack_from('<I', data, offset + table)[0] != stage):
+                raise ValueError(f'Invalid DKSH for {key:016x}, stage {stage}')
+            offset += size
+            used += (size + 255) & ~255
+    if offset != len(data) or used > 8 * 1024 * 1024 - 1024:
+        raise ValueError(f'Invalid library tail or Switch shader budget exceeded ({used} bytes)')
+    return count
+
+
+def capture():
+    import game_host
+    from switch_identity import verify
+
+    folder = ws.ROOT / 'build/switch-game'
+    nro = folder / 'scrapcomp_switch.nro'
+    manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+    if (ws.digest(nro) != manifest['outputs'][nro.name]
+            or ws.digest(ws.checked_image()) != manifest['xbe_sha256']):
+        raise RuntimeError('Switch NRO or Xbox image does not match the Switch manifest')
+    verify(nro)
+    if not (game_host.BUILD / 'game-build-manifest.json').is_file():
+        game_host.build()
+    route = json.loads((ws.ROOT / 'config/scrapland/host-stability.json').read_text())['run']
+    return game_host.run(260, pad_script=route['pad_script'], dump_every=route['dump_every'],
+                         quiet_gpu=True, gp_replay='215,128', expect_orbit=True, shader_capture=True)
+
+
 def build(caches, output, usage=False, no_alpha=False):
     caches = [cache.resolve(strict=True) for cache in caches]
     tools = ws.paths()
@@ -143,10 +193,14 @@ def build(caches, output, usage=False, no_alpha=False):
                 runtime / 'nv2a_deko_shader.c', shader / 'gl_vsh.c', shader / 'gl_psh.c'],
                name='deko-shader-exporter', cwd=work, env=env)
         for cache in caches:
+            if not cache.is_file() or not cache.stat().st_size:
+                raise ValueError(f'Empty or invalid NVPC input: {cache}')
             subcommand = ['rtk', 'proxy', str(exporter), str(cache), str(work)]
             if no_alpha:
                 subcommand.append('--no-alpha')
-            subprocess.run(subcommand, check=True)
+            result = subprocess.run(subcommand)
+            if result.returncode:
+                raise RuntimeError(f'NVPC export failed for {cache} (code {result.returncode})')
         records = sorted(work.glob('*.frag' if no_alpha else '*.vert'))
         if not records:
             raise RuntimeError('No shaders in the supplied caches')
@@ -175,6 +229,8 @@ def build(caches, output, usage=False, no_alpha=False):
                     result.write(struct.pack('<HH', *vertex_usage(vertex_glsl)))
                 for binary in compiled:
                     result.write(binary)
+        if not usage and verify_library(packed) != len(records):
+            raise RuntimeError('SDK2 record count mismatch')
         packed.replace(output)
     print(f'{shader_cache.compiled} shaders compiled, {shader_cache.reused} reused from disk')
     print(f'{len(records)} programs, SHA-256 {ws.digest(output)}, {output}')
@@ -182,12 +238,20 @@ def build(caches, output, usage=False, no_alpha=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('cache', type=Path, nargs='+')
+    parser.add_argument('cache', type=Path, nargs='*')
+    parser.add_argument('--capture', action='store_true', help='Record a fresh scripted Xbox host run and build SDK2')
     parser.add_argument('--output', type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--usage', action='store_true', help='Include verified vertex usage metadata')
     mode.add_argument('--no-alpha', action='store_true', help='Build additional fragment shaders for alpha test ALWAYS')
     args = parser.parse_args()
+    if args.capture:
+        if args.cache or args.output or args.usage or args.no_alpha:
+            parser.error('--capture uses only fresh records and the default SDK2 path')
+        args.cache = [capture()]
+        print(f'Keep this NVPC input for later updates: {args.cache[0]}')
+    elif not args.cache:
+        parser.error('Supply NVPC inputs or --capture')
     if not args.output:
         name = 'deko-fragments-no-alpha.bin' if args.no_alpha else 'deko-shaders.bin'
         args.output = ws.ROOT / 'build/switch-game' / name
@@ -199,4 +263,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'Shader build failed: {error}')

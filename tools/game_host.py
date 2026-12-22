@@ -146,6 +146,21 @@ def prepare(platform='host'):
 
 
 def build():
+    # CMake reads our localized /showIncludes probe as UTF-8. Invalid bytes
+    # can leave Ninja without rules.ninja even when configure returns zero.
+    import ctypes
+    console = ctypes.WinDLL('kernel32', use_last_error=True)
+    previous = console.GetConsoleOutputCP()
+    if previous and not console.SetConsoleOutputCP(65001):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        _build()
+    finally:
+        if previous and not console.SetConsoleOutputCP(previous):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _build():
     from fetch_xemu_dsp import fetch as fetch_dsp
     fetch_dsp()
     from fetch_sdl2 import main as fetch_sdl2
@@ -163,6 +178,9 @@ def build():
             f'-DSCRAP_RENDERDOC_INCLUDE_DIR={tools["renderdoc"].resolve().as_posix()}',
             f'-DSDL2_DIR={(ROOT / ".deps/SDL2-2.32.10/cmake").as_posix()}',
             f'-DSCRAP_GENERATED_DIR={base.as_posix()}'], name='game-host-configure', env=env)
+    rules = BUILD / 'CMakeFiles/rules.ninja'
+    if not rules.is_file() or not rules.stat().st_size:
+        raise RuntimeError(f'CMake did not write {rules}. Run chcp 65001 in PowerShell and retry build-game-host.')
     ws.run([tools['cmake'], '--build', BUILD, '--target', 'host_numeric_probe', '--parallel', '1'],
            name='game-host-numeric-build', env=env)
     ws.run([BUILD / 'host_numeric_probe.exe'], name='game-host-numeric', env=env)
@@ -191,7 +209,7 @@ def build():
 def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=60, pvideo_smoke=False,
         profile=False, audio_capture=None, gpu_sync='deferred', apu_trace=False, voice_capture=None, renderdoc_at=None,
         apu_ring_stats=False, gpu_state_at=None, watch_address=None, quiet_gpu=False, dsp_capture=None,
-        audio_stream=None, dsp_dma_period=None, gp_replay=None, expect_orbit=False):
+        audio_stream=None, dsp_dma_period=None, gp_replay=None, expect_orbit=False, shader_capture=False):
     base = prepare()
     executable = BUILD / 'scrapcomp_host.exe'
     if not executable.exists():
@@ -212,6 +230,8 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     destination = ROOT / 'runs/host' / stamp
     destination.mkdir(parents=True)
+    if shader_capture:
+        print(f'Fresh shader capture: {destination}', flush=True)
     inputs_before = input_inventory()
     ws.write_json(destination / 'input-inventory-before.json', inputs_before)
     env = os.environ.copy()
@@ -229,6 +249,8 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
     if gpu_sync == 'strict':
         env['RECOMP_GL_FINISH'] = '1'
     env.update(RECOMP_USB='1', RECOMP_PB_EXEC='1', RECOMP_VBLANK='1')
+    if shader_capture:
+        env['RECOMP_PROG_CACHE'] = 'progcache.bin'
     if not graphics_smoke and not pvideo_smoke:
         env['RECOMP_AC97_READY'] = '1'
     if pad_script:
@@ -372,6 +394,16 @@ def run(seconds, graphics_smoke=False, sample_at=0, pad_script=None, dump_every=
         'renderdoc_captures': rd_captures,
     }
     ws.write_json(destination / 'manifest.json', report)
+    if shader_capture:
+        cache = destination / 'progcache.bin'
+        if changed_inputs or any('[STOP]' in line or '[FAULT]' in line for line in lines):
+            raise RuntimeError(f'Host fault or modified disc inputs. Inspect {destination}/host.log')
+        if not stopped_after_capture or not gp_verification or not gp_verification['verified']:
+            raise RuntimeError(f'Orbit replay did not verify (exit {status}, timeout {timed_out}). '
+                               f'Inspect {destination}/host.log and gp-replay-report.json')
+        if not cache.is_file() or not cache.stat().st_size:
+            raise RuntimeError(f'No NVPC records. Check OpenGL initialization in {destination}/host.log')
+        return cache
     print(json.dumps(report, indent=2))
     markers = (['[GP-REPLAY]', '[STOP]', '[FAULT]', '[UNIMPL]'] if gp_replay else
                ['[BOOT]', '[STOP]', '[FAULT]', '[UNIMPL]', '[GL]', '[FRAME]', 'WARNING', 'PsCreate', 'Python'])

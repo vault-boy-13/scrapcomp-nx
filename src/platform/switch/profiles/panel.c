@@ -5,8 +5,10 @@
 #include <string.h>
 #include <stdint.h>
 #include "panel.h"
+#include "../sd_diagnostics.h"
 #define DIR "sdmc:/switch/scrapcomp-nx/"
 enum {RES,AA,HUD,TRAFFIC,DETAIL,WALL,SKY,BAY,CPU,METER,CAP,FOG,LOCALITY,FADE,GLOW,SHADOW,OVERLAY,N};
+enum { RECORD = N, MENU_ROWS };
 typedef struct {unsigned magic,serial,v[N],check;} Preset;
 static const unsigned presets[4][N]={
  {1,3,75,46,54,124,1,3,0,0,1,0,100,6,1,3,1},
@@ -150,7 +152,7 @@ unsigned panel_shadows(void){
  return q>=1&&q<=4?q-1:shadow_quality;
 }
 static int visible_setting(unsigned i){
- if(i==SHADOW)return 1;
+ if(i==SHADOW||i==RECORD)return 1;
  if(i==SKY && !(features&1))return 0;
  if(i==BAY && !(features&2))return 0;
  if(i==RES||i==AA||i==HUD||i==CPU||i==METER||i==CAP)return 1;
@@ -173,6 +175,7 @@ void panel_size(unsigned *w,unsigned *h,unsigned *rw,unsigned *rh){
  *rw=(*w*mul[v[AA]]/4+1)&~1u;*rh=(*h*mul[v[AA]]/4+1)&~1u;
 }
 static void adjust(int dir){
+ if(row==RECORD)return;
  if(row==SHADOW){
   int next=(int)shadow_rank[v[row]]+dir;
   if((unsigned)next<4)v[row]=shadow_order[next];
@@ -232,10 +235,18 @@ void panel_tick(void){
   else if(dirs&&now>=repeatAt){press|=dirs;repeatAt=now+1900000;}
   hide=!!(b&HidNpadButton_Y);
   if(press&HidNpadButton_B){memcpy(v,saved.v,sizeof v);open=0;}
-  else if(press&HidNpadButton_A){failed=!save();if(!failed)open=0;}
-  else if(press&HidNpadButton_X)memcpy(v,stock,sizeof v);
-  else if(press&HidNpadButton_Up)do{row=(row+N-1)%N;}while(!visible_setting(row));
-  else if(press&HidNpadButton_Down)do{row=(row+1)%N;}while(!visible_setting(row));
+  else if(press&HidNpadButton_A){
+   if(row==RECORD){
+    unsigned seconds; ScrapDiagState status=scrap_diag_status(&seconds);
+    if(status==SCRAP_DIAG_ACTIVE)scrap_diag_stop();
+    else if(status!=SCRAP_DIAG_STOPPING)(void)scrap_diag_start();
+   }else{failed=!save();if(!failed)open=0;}
+  }
+  else if(press&HidNpadButton_X){
+   if(row==RECORD)scrap_diag_save_report();else memcpy(v,stock,sizeof v);
+  }
+  else if(press&HidNpadButton_Up)do{row=(row+MENU_ROWS-1)%MENU_ROWS;}while(!visible_setting(row));
+  else if(press&HidNpadButton_Down)do{row=(row+1)%MENU_ROWS;}while(!visible_setting(row));
   else if(press&HidNpadButton_Left)adjust(-1);
   else if(press&HidNpadButton_Right)adjust(1);
   publish();

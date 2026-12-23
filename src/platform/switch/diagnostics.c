@@ -1,8 +1,8 @@
-#include <stdalign.h>
 #include <stdio.h>
 #include <switch.h>
 
 #include "recomp_types.h"
+#include "sd_diagnostics.h"
 
 #ifdef SCRAP_SWITCH_TRACE_XPP
 extern void sub_0033A47A(void);
@@ -75,6 +75,7 @@ static _Noreturn void stop_at(const char *reason, uint32_t va, int status)
     fprintf(stderr, "[STOP] %s guest_va=0x%08X status=%d\n", reason, va, status);
     print_guest_registers();
     fflush(stderr);
+    scrap_diag_shutdown(status);
     /* A strict stop may be reached on any guest thread. End the whole
      * process before libnx tears down HID under the live OHCI worker. */
     svcExitProcess();
@@ -95,19 +96,5 @@ void recomp_unimpl(const char *instruction, uint32_t va)
     stop_at("unsupported instruction reached", va, 77);
 }
 
-alignas(16) u8 __nx_exception_stack[0x4000];
-u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
-
-void __libnx_exception_handler(ThreadExceptionDump *ctx)
-{
-    const uintptr_t offset = (uintptr_t)g_xbox_mem_offset;
-    const uintptr_t far = ctx->far.x;
-    fprintf(stderr, "[FAULT] exception=%u pc=0x%llX lr=0x%llX sp=0x%llX far=0x%llX handler=%p\n",
-        ctx->error_desc, (unsigned long long)ctx->pc.x, (unsigned long long)ctx->lr.x,
-        (unsigned long long)ctx->sp.x, (unsigned long long)far, (void *)__libnx_exception_handler);
-    if (offset && far >= offset && far - offset <= UINT32_MAX)
-        fprintf(stderr, "[FAULT] guest_va=0x%08X\n", (uint32_t)(far - offset));
-    print_guest_registers();
-    fflush(stderr);
-    svcExitProcess();
-}
+/* Let libnx forward native CPU exceptions to Horizon/Atmosphere. The failed
+ * thread may already own the stdio, RAM-buffer or SD filesystem lock. */

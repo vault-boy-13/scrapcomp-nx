@@ -22,6 +22,7 @@
 #include "input/xinput_nx.h"
 #include "recomp_types.h"
 #include "scrap_image.h"
+#include "sd_diagnostics.h"
 #include "xbox_memory_layout.h"
 #include "../../runtime/nv2a_draw_capture.h"
 #include "../../runtime/pvideo.h"
@@ -91,6 +92,7 @@ static void observe_audio(const int16_t *input, const int16_t *output, int frame
     static uint64_t start, last_report;
     static unsigned peak;
     (void)input;
+    if (!scrap_diag_active()) { start = last_report = peak = 0; return; }
     uint64_t now = armTicksToNs(armGetSystemTick()) / 1000000;
     if (!start) start = last_report = now;
     for (int i = 0; i < frames * 2; ++i) {
@@ -116,7 +118,7 @@ static void dump_video_frame(const uint32_t *pixels, uint32_t width, uint32_t he
     static unsigned frames;
     if (++frames == 119) {
         const char *dump = getenv("RECOMP_PVIDEO_DUMP");
-        if (dump) {
+        if (dump && scrap_diag_reserve_bulk((size_t)width * height * sizeof *pixels)) {
             FILE *out = fopen(dump, "wb");
             size_t count = (size_t)width * height;
             size_t written = out ? fwrite(pixels, sizeof *pixels, count, out) : 0;
@@ -158,7 +160,7 @@ void nv2a_host_frame_presented(uint32_t width, uint32_t height)
     scrap_fps_overlay_frame(width, height, use_deko);
     static unsigned count;
     ++count;
-    if (count <= 3 || count % 60 == 0)
+    if (count <= 3 || (count % 60 == 0 && scrap_diag_active()))
         fprintf(stderr, "[FRAME] present=%u drawn_surface=%ux%u\n", count, width, height);
 }
 
@@ -175,7 +177,7 @@ static int configure_diagnostics(void)
     static const char *const allowed[] = {
         "RECOMP_PAD_SCRIPT", "RECOMP_NX_PAD_MERGE", "RECOMP_USB_TRACE", "RECOMP_GL_DUMP", "RECOMP_GL_TRACE",
         "RECOMP_PVIDEO_DUMP", "RECOMP_NV2A_TRACE", "RECOMP_QUIET",
-        "RECOMP_AUDIO_DUMP", "RECOMP_AUDIO_METRICS", "RECOMP_AUDIO_VOLUME",
+        "RECOMP_AUDIO_DUMP", "RECOMP_AUDIO_METRICS", "RECOMP_AUDIO_VOLUME", "RECOMP_SD_DIAGNOSTICS",
         "RECOMP_WATCHDOG_SECS", "RECOMP_WATCHDOG_KEEP",
         "RECOMP_NX_SHM", "RECOMP_NV2A_CAPTURE_AT",
         "RECOMP_GPU_BACKEND", "RECOMP_PROG_CACHE",
@@ -271,6 +273,14 @@ static int game_main(void)
     fprintf(stderr, "[UAM-ABC] mode=%s auto_clock=off saves=isolated\n", scrap_uam_abc_mode);
 #else
     if (!configure_diagnostics()) return 3;
+    const char *record = getenv("RECOMP_SD_DIAGNOSTICS");
+    if (record && strcmp(record, "0") && strcmp(record, "1")) {
+        fprintf(stderr, "[BOOT] RECOMP_SD_DIAGNOSTICS must be 0 or 1\n");
+        return 3;
+    }
+    const char *profile = getenv("RECOMP_DEKO_PROFILE");
+    if ((record && !strcmp(record, "1")) || (profile && strcmp(profile, "0")) ||
+        getenv("RECOMP_AUDIO_METRICS")) (void)scrap_diag_start();
 #endif
     const char *backend = getenv("RECOMP_GPU_BACKEND");
     if (!backend) backend = "deko3d";
@@ -318,8 +328,7 @@ static int game_main(void)
     if (use_deko) scrap_deko_install();
     else nv2a_gl_install();
     xbox_OhciInit();
-    if (getenv("RECOMP_AUDIO_METRICS"))
-        xa2_set_observer(observe_audio);
+    xa2_set_observer(observe_audio);
     /* Preserve the level of quiet guest PCM on Switch. The output backend
      * still limits peaks, and an explicit audio-volume setting takes precedence. */
     xa2_set_master_volume(1.0f);
@@ -396,12 +405,12 @@ int main(void)
     if ((mkdir(APP_DIR, 0777) && errno != EEXIST) ||
         (mkdir(SAVE_DIR, 0777) && errno != EEXIST))
         return 2;
-    if (!freopen(APP_DIR "/stderr.log", "w", stderr) ||
-        !freopen(APP_DIR "/stdout.log", "w", stdout))
-        return 2;
+    scrap_diag_init();
 #endif
+#ifdef SCRAP_UAM_ABC
     setvbuf(stderr, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
+#endif
 
     if (xbox_nx_input_init())
         fprintf(stderr, "[INPUT] Switch HID initialized on the libnx main thread\n");
@@ -426,9 +435,15 @@ int main(void)
     }
     if (status) {
         fprintf(stderr, "[BOOT] game thread: %s\n", strerror(status));
+#ifndef SCRAP_UAM_ABC
+        scrap_diag_shutdown(3);
+#endif
         return 3;
     }
     scrap_pace_stop();
     scrap_fps_overlay_close();
+#ifndef SCRAP_UAM_ABC
+    scrap_diag_shutdown(result);
+#endif
     return result;
 }

@@ -143,6 +143,8 @@ static void semantic_key(int stage, const ScrapNvpc *r, unsigned active, uint8_t
 
 static bool save(const char *dir, const char *name, const void *data, size_t bytes, bool append)
 {
+    extern bool scrap_diag_reserve_bulk(size_t bytes) __attribute__((weak));
+    if (!dir || (scrap_diag_reserve_bulk && !scrap_diag_reserve_bulk(bytes))) return true;
     char path[144];
     int n = snprintf(path, sizeof path, "%s/%s", dir, name);
     if (n < 0 || (size_t)n >= sizeof path) return false;

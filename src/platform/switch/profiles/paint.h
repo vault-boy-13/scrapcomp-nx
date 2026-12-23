@@ -44,7 +44,7 @@ static void label(int x,int y,int z,unsigned c,const char *s){
 int panel_draw(unsigned *w,unsigned *h){
  int full=open&&!hide;
  *w=full?PANEL_W:396;*h=full?PANEL_H:36;
- return full||v[METER]||open;
+ return full||v[METER]||open||scrap_diag_active();
 }
 void panel_pixels(uint32_t *buf,unsigned w,unsigned h){
  pixels=buf;stride=w;lines=h;
@@ -52,16 +52,34 @@ void panel_pixels(uint32_t *buf,unsigned w,unsigned h){
   cyan=0xffddec53,gold=0xff58c1ff;
  box(0,0,w,h,bg);box(0,0,5,h,cyan);
  char str[96];snprintf(str,sizeof str,"%u.%u FPS",tenths/10,tenths%10);
- if(w<PANEL_W){snprintf(str,sizeof str,"%u.%u FPS  %u.%u MS  %u DRAW",tenths/10,tenths%10,ms10/10,ms10%10,draws);label(18,11,2,cyan,str);return;}
+ unsigned seconds; ScrapDiagState status=scrap_diag_status(&seconds);
+ if(w<PANEL_W){
+  if(status==SCRAP_DIAG_ACTIVE){
+   snprintf(str,sizeof str,"REC SD  %u СЕК  /  %u.%u FPS",seconds,tenths/10,tenths%10);
+   label(18,11,2,gold,str);
+  }else{
+   snprintf(str,sizeof str,"%u.%u FPS  %u.%u MS  %u DRAW",tenths/10,tenths%10,ms10/10,ms10%10,draws);
+   label(18,11,2,cyan,str);
+  }
+  return;
+ }
  label(27,24,3,white,((const char*[]){"ОБЩИЕ","КОСМОС","ПРОЁМЫ","ИНТЕРЬЕР"})[profile]);label(250,28,2,cyan,str);
  unsigned rw,rh,tw,th;panel_size(&rw,&rh,&tw,&th);
  snprintf(str,sizeof str,"%u X %u",tw,th);label(422,28,2,gold,str);
  box(24,62,544,2,base);
  int line=0;
- for(int i=0;i<N;i++){
+ for(int i=0;i<MENU_ROWS;i++){
   if(!visible_setting(i))continue;
   int y=67+29*line++;unsigned c=row==i?cyan:white;
   if(row==i){box(15,y,562,28,base);box(15,y,4,28,cyan);}
+  if(i==RECORD){
+   label(28,y+10,2,c,"ЗАПИСЬ НА SD");
+   if(status==SCRAP_DIAG_ACTIVE)snprintf(str,sizeof str,"REC %u СЕК",seconds);
+   else snprintf(str,sizeof str,"%s",status==SCRAP_DIAG_STOPPING?"СОХРАНЕНИЕ":
+     status==SCRAP_DIAG_SAVED?"СОХРАНЕНО":status==SCRAP_DIAG_ERROR?"ОШИБКА SD":"ВЫКЛ");
+   label(421,y+10,2,status==SCRAP_DIAG_ACTIVE?gold:c,str);
+   continue;
+  }
   label(28,y+10,2,c,i==BAY&&profile==2?"УПРОЩЕНИЕ ФОНА":names[i]);
   int fill=((i==SHADOW?shadow_rank[v[i]]:v[i])-low[i])*140/(high[i]-low[i]);
   box(255,y+18,140,4,0xff594536);box(255,y+18,fill,4,c);box(252+fill,y+10,6,14,c);
@@ -80,8 +98,9 @@ void panel_pixels(uint32_t *buf,unsigned w,unsigned h){
  }
  snprintf(str,sizeof str,"GPU %uX%u / ЗОНА %u / ОТСЕЧЕНО %u",actual_w,actual_h,zone_id,drops);
  label(26,478,2,cyan,str);
- label(26,501,2,failed?gold:muted,failed?"ОШИБКА ЗАПИСИ НА SD":row==BAY&&profile==2?"ДЕТАЛИ ЗА ПРОЁМАМИ":tips[row]);
+ if(row==RECORD)label(26,501,2,muted,"ЛОГИ / ПРОФИЛЬ / ДО 120 СЕК");
+ else label(26,501,2,failed?gold:muted,failed?"ОШИБКА ЗАПИСИ НА SD":row==BAY&&profile==2?"ДЕТАЛИ ЗА ПРОЁМАМИ":tips[row]);
  box(24,532,544,2,base);
- label(26,548,2,dirty?gold:cyan,"A СОХРАНИТЬ");label(313,548,2,white,"B ОТМЕНИТЬ");
- label(26,578,2,muted,"X СБРОС");label(313,578,2,muted,"Y УДЕРЖАТЬ ДЛЯ ВИДА");
+ label(26,548,2,dirty?gold:cyan,row==RECORD?(status==SCRAP_DIAG_ACTIVE?"A ОСТАНОВИТЬ":"A НАЧАТЬ"):"A СОХРАНИТЬ");label(313,548,2,white,"B ОТМЕНИТЬ");
+ label(26,578,2,muted,row==RECORD?"X СОХРАНИТЬ ОТЧЁТ":"X СБРОС");label(313,578,2,muted,"Y УДЕРЖАТЬ ДЛЯ ВИДА");
 }

@@ -123,9 +123,12 @@ def launch_from_home(host, references, out):
 
 def collect_failure(host, out):
     requests = {
-        'stderr-tail.log': '/files?' + urlencode({'path': APP + 'stderr.log', 'offset': -65536}),
+        'controlled-crash.log': '/files?' + urlencode({'path': APP + 'diag/crash.log'}),
+        'recording-tail.log': '/files?' + urlencode({'path': APP + 'diag/recording.log', 'offset': -65536}),
+        'legacy-stderr-tail.log': '/files?' + urlencode({'path': APP + 'stderr.log', 'offset': -65536}),
         'crash.json': '/diagnostics/crash?' + urlencode({'title_id': TITLE}),
-        'deko-missing.nvpc': '/files?' + urlencode({'path': APP + 'diag/deko-missing.nvpc'}),
+        'deko-missing.nvpc': '/files?' + urlencode({'path': APP + 'diag/deko-missing.nvpc.latest'}),
+        'uam-misses.nvpc': '/files?' + urlencode({'path': APP + 'diag/deko-uam/misses.nvpc'}),
     }
     for name, endpoint in requests.items():
         try:

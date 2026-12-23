@@ -47,6 +47,7 @@ add_executable(scrapcomp_switch
     src/platform/switch/profiles/adaptive.c
     src/platform/switch/matrix.c
     src/platform/switch/diagnostics.c
+    src/platform/switch/sd_diagnostics.c
     src/platform/switch/fps_overlay.c
     src/platform/switch/hitch_trace.c
     src/platform/switch/nv2a_capture.c
@@ -90,7 +91,7 @@ target_include_directories(scrapcomp_switch PRIVATE
     "${SCRAP_GENERATED_DIR}/switch-strict" "${SCRAP_SWITCH_C}" "${XR}/src/nv2a_gl")
 set_property(SOURCE src/platform/switch/main.c APPEND PROPERTY INCLUDE_DIRECTORIES "${XR}/src/apu")
 target_link_options(scrapcomp_switch PRIVATE "-Wl,-Map,${CMAKE_BINARY_DIR}/scrapcomp_switch.map"
-    "-Wl,--wrap=xbox_NtReadFile" "-Wl,--wrap=nv2a_pb_scan"
+    "-Wl,--wrap=exit" "-Wl,--wrap=xbox_NtReadFile" "-Wl,--wrap=nv2a_pb_scan"
     "-Wl,--wrap=nv2a_pb_flip_retired"
     "-Wl,--wrap=sub_002D2342" "-Wl,--wrap=sub_002A6100"
     "-Wl,--wrap=WaitForSingleObject" "-Wl,--wrap=WaitForMultipleObjects"
@@ -120,7 +121,8 @@ if(SCRAP_SWITCH_RUNTIME_UAM)
         "${CMAKE_CURRENT_SOURCE_DIR}" "${scrap_uam_dkp}" "${scrap_uam_object}")
     set_property(SOURCE src/platform/switch/nv2a_deko_uam.c APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
-    target_sources(scrapcomp_switch PRIVATE src/runtime/nv2a_deko_glsl.c
+    target_link_options(scrapcomp_switch PRIVATE "-Wl,--wrap=deko_uam_disk_write")
+    target_sources(scrapcomp_switch PRIVATE src/platform/switch/sd_cache_policy.c src/runtime/nv2a_deko_glsl.c
         src/platform/switch/nv2a_deko_uam.c src/platform/switch/nv2a_deko_uam_disk.c
         src/platform/switch/uam_compile_notice.c
         "${scrap_uam_object}")

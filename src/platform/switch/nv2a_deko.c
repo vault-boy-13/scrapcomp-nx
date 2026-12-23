@@ -24,6 +24,7 @@
 #include <string.h>
 #include <switch.h>
 #include "panel.h"
+#include "sd_diagnostics.h"
 
 #define SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders.bin"
 #define USAGE_SHADER_FILE "sdmc:/switch/scrapcomp-nx/deko-shaders-usage.bin"
@@ -793,10 +794,6 @@ void scrap_deko_check_library(void)
     uam_compile_notice = notice && !strcmp(notice, "1");
     optional = runtime_uam;
     if (runtime_uam) {
-#ifndef SCRAP_UAM_ABC
-        if ((mkdir("sdmc:/switch/scrapcomp-nx/diag", 0777) && errno != EEXIST) ||
-            (mkdir(UAM_DIAG, 0777) && errno != EEXIST)) perror("[DEKO-UAM] diagnostics directory");
-#endif
         fprintf(stderr, "[DEKO-UAM] enabled sync optLevel=3, RAM+SD build=%s forced=%s\n",
                 deko_uam_cache_build(), force ? force : "none");
     }
@@ -1019,7 +1016,7 @@ static void ready(void)
     sync_io_after = sync ? strtoul(sync, NULL, 10) : 0;
     trace_transfers = getenv("RECOMP_DEKO_TRACE") != NULL;
     decode_bc = getenv("RECOMP_DEKO_DECODE_BC") != NULL;
-    profile_render = getenv("RECOMP_DEKO_PROFILE") != NULL;
+    profile_render = scrap_diag_active();
     reuse_state = getenv("RECOMP_DEKO_REUSE_STATE") != NULL;
     fprintf(stderr, "[DEKO3D] device and swapchain ready\n");
 }
@@ -1065,6 +1062,17 @@ static const Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
 #ifdef SCRAP_SWITCH_RUNTIME_UAM
     if (runtime_uam) {
         uint32_t old_at = shader_code_at;
+#ifdef SCRAP_UAM_ABC
+        const char *diag_dir = UAM_DIAG;
+#else
+        const char *diag_dir = NULL;
+        if (scrap_diag_active() || forced || dump_uam_sources) {
+            static bool have_dir;
+            if (!have_dir && (mkdir("sdmc:/switch/scrapcomp-nx/diag", 0777) == 0 || errno == EEXIST))
+                have_dir = mkdir(UAM_DIAG, 0777) == 0 || errno == EEXIST;
+            if (have_dir) diag_dir = UAM_DIAG;
+        }
+#endif
         const DekoUamMiss details = {
             .color_va = b->surface.color_va, .draws = drawn, .flips = flips,
             .forced = forced, .dump_sources = dump_uam_sources,
@@ -1072,13 +1080,13 @@ static const Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
 #ifdef SCRAP_UAM_ABC
                 true,
 #else
-                forced || dump_uam_sources,
+                diag_dir != NULL,
 #endif
             .notice = uam_compile_notice ? scrap_uam_notice_set : NULL,
         };
         program = deko_uam_resolve(&runtime_cache, code, CODE_BYTES, &shader_code_at,
-                                   id, &missing, &details, UAM_DIAG, UAM_DISK);
-        if (!program) fail("runtime UAM failed; see shader ID and NVPC in diagnostics", 0);
+                                   id, &missing, &details, diag_dir, UAM_DISK);
+        if (!program) fail("runtime UAM failed; see shader ID in diagnostics", 0);
         code_upload_pending |= shader_code_at != old_at;
         return program;
     }
@@ -1086,7 +1094,10 @@ static const Program *shader_for(const Nv2aRawBatch *b, const Nv2aPshKey *key)
 #ifdef SCRAP_UAM_ABC
     FILE *file = fopen(ABC_DIR "/legacy-missing.nvpc", "ab");
 #else
-    FILE *file = fopen(MISSED_FILE, "ab");
+    FILE *file = NULL;
+    if (scrap_diag_active() && scrap_diag_reserve_bulk(sizeof missing) &&
+        (mkdir("sdmc:/switch/scrapcomp-nx/diag", 0777) == 0 || errno == EEXIST))
+        file = fopen(MISSED_FILE ".latest", "wb");
 #endif
     if (file) {
         size_t written = fwrite(&missing, sizeof missing, 1, file);
@@ -1268,6 +1279,8 @@ static void dump_surface(const Image *image)
 {
     static uint32_t capacity;
     uint32_t size = image->width * image->height * 4;
+    if (!scrap_diag_reserve_bulk(size)) { dump_interval = 0; return; }
+    if (mkdir("sdmc:/switch/scrapcomp-nx/diag", 0777) && errno != EEXIST) return;
     if (capacity < size) {
         if (readback) dkMemBlockDestroy(readback);
         readback = memory(size, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
@@ -1379,12 +1392,19 @@ static void flip(void)
     if (last_color && drawn && dump_interval && flips % dump_interval == 0)
         dump_surface(last_color);
     panel_resize();
-    if (!profile_render) return;
     static uint64_t last;
     static unsigned last_drawn, last_flips, last_submissions, last_textures;
     static uint64_t last_wait, last_bytes;
+    const bool profiling = scrap_diag_active();
+    if (profiling != profile_render) { last = 0; profile_render = profiling; }
+    if (!profile_render) return;
     uint64_t now = armGetSystemTick();
     if (!last) {
+        native_vertex_draws = 0;
+        draw_ticks = acquire_ticks = recording_ticks = 0;
+        program_binds = target_binds = 0;
+        memset(&geometry_stats, 0, sizeof geometry_stats);
+        memset(&optimization_stats, 0, sizeof optimization_stats);
         last = now;
         last_drawn = drawn;
         last_flips = flips;
@@ -1404,19 +1424,14 @@ static void flip(void)
                 texture_uploads - last_textures, (uploaded_bytes - last_bytes) / 1048576.0,
                 texture_bytes / 1048576.0);
         if (profile_render) {
-            FILE *profile = fopen("sdmc:/switch/scrapcomp-nx/diag/deko-profile.csv", "a");
-            if (profile) {
-                if (ftell(profile) == 0)
-                    fputs("tick,window_ms,flips,draws,submits,fence_ms,acquire_ms,draw_ms,record_ms,"
-                          "p95_ms,texture_uploads,texture_mib,program_binds,target_binds,reuse_state\n", profile);
-                fprintf(profile, "%" PRIu64 ",%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%u,%.3f,%u,%u,%u\n",
-                        now, elapsed / 1e6, flips - last_flips, drawn - last_drawn,
-                        submissions - last_submissions, armTicksToNs(wait_ticks - last_wait) / 1e6,
-                        armTicksToNs(acquire_ticks) / 1e6, armTicksToNs(draw_ticks) / 1e6,
-                        armTicksToNs(recording_ticks) / 1e6, p95_interval(), texture_uploads - last_textures,
-                        texture_bytes / 1048576.0, program_binds, target_binds, (unsigned)reuse_state);
-                fclose(profile);
-            }
+            char profile[256];
+            snprintf(profile, sizeof profile, "%" PRIu64 ",%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%u,%.3f,%u,%u,%u\n",
+                     now, elapsed / 1e6, flips - last_flips, drawn - last_drawn,
+                     submissions - last_submissions, armTicksToNs(wait_ticks - last_wait) / 1e6,
+                     armTicksToNs(acquire_ticks) / 1e6, armTicksToNs(draw_ticks) / 1e6,
+                     armTicksToNs(recording_ticks) / 1e6, p95_interval(), texture_uploads - last_textures,
+                     texture_bytes / 1048576.0, program_binds, target_binds, (unsigned)reuse_state);
+            scrap_diag_profile(profile);
             fprintf(stderr, "[DEKO-NATIVE] %u/%u interleaved draws\n",
                     native_vertex_draws, drawn - last_drawn);
             if (draw_optimizations & (DRAW_CACHE_BOUNDS | DRAW_RESIDENT_VERTICES))

@@ -28,7 +28,17 @@ function(scrap_uam_cache_identity output repo dkp uam_object)
     # layouts outside the generator or the Program/resolve sources above.
     set(material "scrapcomp-uam-cache-v1|deko-std140-192-alpha|gm107-opt3|")
     foreach(source IN LISTS files)
-        file(SHA256 "${source}" digest)
+        if(source MATCHES "/nv2a_deko_uam[.]c$")
+            # This exact SD diagnostics guard does not change semantics or DUC1.
+            # Exclude it to keep user caches from before opt-in diagnostics warm.
+            file(READ "${source}" material_source)
+            string(REPLACE [=[    extern bool scrap_diag_reserve_bulk(size_t bytes) __attribute__((weak));
+    if (!dir || (scrap_diag_reserve_bulk && !scrap_diag_reserve_bulk(bytes))) return true;
+]=] "" material_source "${material_source}")
+            string(SHA256 digest "${material_source}")
+        else()
+            file(SHA256 "${source}" digest)
+        endif()
         string(APPEND material "${digest}|")
     endforeach()
     string(SHA256 fingerprint "${material}")
